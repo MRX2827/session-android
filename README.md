@@ -2,7 +2,7 @@
 
 Xsession is an independent Android fork of Session with video circles, message editing, and updates from GitHub Releases.
 
-[X.cssn website](https://mrx2827.github.io/x-cssn/) · [Xsession releases](https://github.com/MRX2827/session-android/releases)
+[X.cssn website](https://mrx2827.github.io/x-cssn/) · [Xsession releases](https://github.com/MRX2827/session-android/releases) · [Перенос на другую систему](MIGRATION.md)
 
 Hold a sent message and choose **Edit** in a direct chat, closed group, or Note to Self. Edits are delivered to recent Xsession clients. Public communities and disappearing messages use their existing controls.
 
