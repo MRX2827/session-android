@@ -1,0 +1,269 @@
+// Copyright © 2023 Rangeproof Pty Ltd. All rights reserved.
+
+import UIKit
+import SessionUIKit
+import SessionUtilitiesKit
+
+public extension ProfilePictureView {
+    func update(
+        publicKey: String,
+        threadVariant: SessionThread.Variant,
+        displayPictureUrl: String?,
+        profile: Profile?,
+        leadingIcon: Info.ProfileIcon = .none,
+        trailingIcon: Info.ProfileIcon = .none,
+        additionalProfile: Profile? = nil,
+        additionalProfileLeadingIcon: Info.ProfileIcon = .none,
+        additionalProfileTrailingIcon: Info.ProfileIcon = .none,
+        using dependencies: Dependencies
+    ) {
+        let (info, additionalInfo): (front: Info?, back: Info?) = Info.generateInfoFrom(
+            size: self.size,
+            publicKey: publicKey,
+            threadVariant: threadVariant,
+            displayPictureUrl: displayPictureUrl,
+            profile: profile,
+            leadingIcon: leadingIcon,
+            trailingIcon: trailingIcon,
+            additionalProfile: additionalProfile,
+            additionalProfileLeadingIcon: additionalProfileLeadingIcon,
+            additionalProfileTrailingIcon: additionalProfileTrailingIcon,
+            using: dependencies
+        )
+        
+        guard let info: Info = info else { return }
+        
+        update(info, additionalInfo: additionalInfo)
+    }
+}
+
+public extension ProfilePictureView.Info {
+    static func generateInfoFrom(
+        size: Size,
+        publicKey: String,
+        threadVariant: SessionThread.Variant,
+        displayPictureUrl: String?,
+        profile: Profile?,
+        leadingIcon: ProfileIcon = .none,
+        trailingIcon: ProfileIcon = .none,
+        additionalProfile: Profile? = nil,
+        additionalProfileLeadingIcon: ProfileIcon = .none,
+        additionalProfileTrailingIcon: ProfileIcon = .none,
+        using dependencies: Dependencies
+    ) -> (front: ProfilePictureView.Info?, back: ProfilePictureView.Info?) {
+        let explicitPath: String? = try? dependencies[singleton: .displayPictureManager].path(
+            for: displayPictureUrl
+        )
+        let explicitPathFileExists: Bool = (explicitPath.map { dependencies[singleton: .fileManager].fileExists(atPath: $0) } ?? false)
+        
+        switch (explicitPath, explicitPathFileExists, publicKey.isEmpty, threadVariant) {
+            // TODO: [PRO] Deal with this case later when implement group related Pro features
+            case (.some(let path), true, _, .legacyGroup), (.some(let path), true, _, .group): fallthrough
+            case (.some(let path), true, _, .community):
+                /// If we are given an explicit `displayPictureUrl` then only use that
+                return (ProfilePictureView.Info(
+                    source: .url(URL(fileURLWithPath: path)),
+                    canAnimate: true,
+                    leadingIcon: leadingIcon,
+                    trailingIcon: trailingIcon
+                ), nil)
+            
+            case (.some(let path), true, _, _):
+                /// If we are given an explicit `displayPictureUrl` then only use that
+                return (
+                    ProfilePictureView.Info(
+                        source: .url(URL(fileURLWithPath: path)),
+                        canAnimate: ProfilePictureView.canProfileAnimate(profile, using: dependencies),
+                        leadingIcon: leadingIcon,
+                        trailingIcon: trailingIcon
+                    ),
+                    nil
+                )
+            
+            case (_, _, _, .community):
+                return (
+                    ProfilePictureView.Info(
+                        source: {
+                            switch size {
+                                case .navigation, .message: return .image("SessionWhite16", #imageLiteral(resourceName: "SessionWhite16"))
+                                case .list: return .image("SessionWhite24", #imageLiteral(resourceName: "SessionWhite24"))
+                                case .hero, .modal, .expanded: return .image("SessionWhite40", #imageLiteral(resourceName: "SessionWhite40"))
+                            }
+                        }(),
+                        canAnimate: true,
+                        renderingMode: .alwaysTemplate,
+                        themeTintColor: .white,
+                        inset: size.defaultCommunityImageInsets,
+                        leadingIcon: leadingIcon,
+                        trailingIcon: trailingIcon,
+                        forcedBackgroundColor: .theme(.classicDark, color: .borderSeparator)
+                    ),
+                    nil
+                )
+            
+            case (_, _, true, _): return (nil, nil)
+                
+            case (_, _, _, .legacyGroup), (_, _, _, .group):
+                let source: ImageDataManager.DataSource = {
+                    guard
+                        let path: String = dependencies[singleton: .displayPictureManager].displayPath(
+                            profileId: (profile?.id ?? publicKey),
+                            url: profile?.displayPictureUrl
+                        )
+                    else {
+                        return .placeholderIcon(
+                            seed: (profile?.id ?? publicKey),
+                            text: (profile?.displayName() ?? publicKey),
+                            size: (additionalProfile != nil ?
+                                size.multiImageSize :
+                                size.viewSize
+                            )
+                        )
+                    }
+                    
+                    return ImageDataManager.DataSource.url(URL(fileURLWithPath: path))
+                }()
+                
+                return (
+                    ProfilePictureView.Info(
+                        source: source,
+                        canAnimate: ProfilePictureView.canProfileAnimate(profile, using: dependencies),
+                        leadingIcon: leadingIcon,
+                        trailingIcon: trailingIcon
+                    ),
+                    additionalProfile
+                        .map { other in
+                            let source: ImageDataManager.DataSource = {
+                                guard
+                                    let path: String = dependencies[singleton: .displayPictureManager].displayPath(
+                                        profileId: other.id,
+                                        url: other.displayPictureUrl
+                                    )
+                                else {
+                                    return .placeholderIcon(
+                                        seed: other.id,
+                                        text: other.displayName(),
+                                        size: size.multiImageSize
+                                    )
+                                }
+                                
+                                return ImageDataManager.DataSource.url(URL(fileURLWithPath: path))
+                            }()
+                            
+                            return ProfilePictureView.Info(
+                                source: source,
+                                canAnimate: ProfilePictureView.canProfileAnimate(other, using: dependencies),
+                                leadingIcon: additionalProfileLeadingIcon,
+                                trailingIcon: additionalProfileTrailingIcon
+                            )
+                        }
+                        .defaulting(
+                            to: ProfilePictureView.Info(
+                                source: .image(
+                                    "ic_user_round_fill",   // stringlint:ignore
+                                    UIImage(named: "ic_user_round_fill")?
+                                        .withTintColor(.white, renderingMode: .alwaysOriginal)
+                                ),
+                                canAnimate: false,
+                                inset: size.multiImagePlaceholderInsets,
+                                leadingIcon: additionalProfileLeadingIcon,
+                                trailingIcon: additionalProfileTrailingIcon,
+                                backgroundColor: .primary
+                            )
+                        )
+                )
+                
+            case (_, _, _, .contact):
+                let source: ImageDataManager.DataSource = {
+                    guard
+                        let path: String = dependencies[singleton: .displayPictureManager].displayPath(
+                            profileId: (profile?.id ?? publicKey),
+                            url: profile?.displayPictureUrl
+                        )
+                    else {
+                        return .placeholderIcon(
+                            seed: publicKey,
+                            text: (profile?.displayName() ?? publicKey),
+                            size: size.viewSize
+                        )
+                    }
+                    
+                    return ImageDataManager.DataSource.url(URL(fileURLWithPath: path))
+                }()
+                
+                return (
+                    ProfilePictureView.Info(
+                        source: source,
+                        canAnimate: ProfilePictureView.canProfileAnimate(profile, using: dependencies),
+                        leadingIcon: leadingIcon,
+                        trailingIcon: trailingIcon
+                    ),
+                    nil
+                )
+        }
+    }
+}
+
+public extension ProfilePictureView {
+    /// This will made a decision based on the current state of the profile data, it's up to the parent screen to observer changes and trigger
+    /// a UI refresh to update this state
+    static func canProfileAnimate(_ profile: Profile?, using dependencies: Dependencies) -> Bool {
+        /// Animation is only withheld as a Pro upsell, so with Pro switched off there is nothing to withhold it for
+        guard dependencies[feature: .sessionProEnabled] else { return true }
+        
+        switch profile {
+            case .none: return false
+            
+            case .some(let profile) where profile.id == dependencies[cache: .general].sessionId.hexString:
+                /// **A capability gate, so it reads ACCESS** - it answers "may this avatar animate", not "should we sell
+                /// Pro". The upsell for this feature lives elsewhere and reads DISPLAY
+                return dependencies[singleton: .sessionProManager].currentUserHasProAccess
+                
+            case .some(let profile):
+                return dependencies[singleton: .sessionProManager]
+                    .profileFeatures(for: profile)
+                    .contains(.animatedAvatar)
+        }
+    }
+}
+
+public extension ProfilePictureSwiftUI {
+    init?(
+        size: ProfilePictureView.Info.Size,
+        publicKey: String,
+        threadVariant: SessionThread.Variant,
+        displayPictureUrl: String?,
+        profile: Profile?,
+        leadingIcon: ProfilePictureView.Info.ProfileIcon = .none,
+        trailingIcon: ProfilePictureView.Info.ProfileIcon = .none,
+        additionalProfile: Profile? = nil,
+        additionalProfileLeadingIcon: ProfilePictureView.Info.ProfileIcon = .none,
+        additionalProfileTrailingIcon: ProfilePictureView.Info.ProfileIcon = .none,
+        using dependencies: Dependencies
+    ) {
+        let (info, additionalInfo) = ProfilePictureView.Info.generateInfoFrom(
+            size: size,
+            publicKey: publicKey,
+            threadVariant: threadVariant,
+            displayPictureUrl: displayPictureUrl,
+            profile: profile,
+            leadingIcon: leadingIcon,
+            trailingIcon: trailingIcon,
+            additionalProfile: additionalProfile,
+            additionalProfileLeadingIcon: additionalProfileLeadingIcon,
+            additionalProfileTrailingIcon: additionalProfileTrailingIcon,
+            using: dependencies
+        )
+        
+        switch info {
+            case .none: return nil
+            case .some(let info):
+                self.init(
+                    size: size,
+                    info: info,
+                    additionalInfo: additionalInfo,
+                    dataManager: dependencies[singleton: .imageDataManager]
+                )
+        }
+    }
+}

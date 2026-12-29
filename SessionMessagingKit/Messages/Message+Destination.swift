@@ -1,0 +1,88 @@
+// Copyright © 2022 Rangeproof Pty Ltd. All rights reserved.
+
+import Foundation
+import GRDB
+import SessionNetworkingKit
+import SessionUtilitiesKit
+
+public extension Message {
+    enum Destination: Codable, Hashable {
+        /// A one-to-one destination where `publicKey` is a `standard` `SessionId`
+        case contact(publicKey: String)
+        
+        /// A message that was originally sent to another user but needs to be replicated to the current users swarm
+        case syncMessage(originalRecipientPublicKey: String)
+        
+        /// A one-to-one destination where `groupPublicKey` is a `standard` `SessionId` for legacy groups
+        /// and a `group` `SessionId` for updated groups
+        case group(publicKey: String)
+        
+        /// A message directed to an open group
+        case community(
+            roomToken: String,
+            server: String,
+            whisperTo: String? = nil,
+            whisperMods: Bool = false
+        )
+        
+        /// A message directed to an open group inbox
+        case communityInbox(server: String, openGroupPublicKey: String, blindedPublicKey: String)
+        
+        public var threadVariant: SessionThread.Variant {
+            switch self {
+                case .contact, .syncMessage, .communityInbox: return .contact
+                case .group(let groupId) where (try? SessionId.Prefix(from: groupId)) == .group:
+                    return .group
+                
+                case .group: return .legacyGroup
+                case .community: return .community
+            }
+        }
+        
+        public var defaultNamespace: Network.StorageServer.Namespace? {
+            switch self {
+                case .contact, .syncMessage: return .`default`
+                case .group(let groupId) where (try? SessionId.Prefix(from: groupId)) == .group:
+                    return .groupMessages
+                
+                case .group: return .legacyClosedGroup
+                case .community, .communityInbox: return nil
+            }
+        }
+        
+        public static func from(
+            _ db: ObservingDatabase,
+            threadId: String,
+            threadVariant: SessionThread.Variant
+        ) throws -> Message.Destination {
+            switch threadVariant {
+                case .contact:
+                    let prefix: SessionId.Prefix? = try? SessionId.Prefix(from: threadId)
+                    
+                    if prefix == .blinded15 || prefix == .blinded25 {
+                        guard let lookup: BlindedIdLookup = try? BlindedIdLookup.fetchOne(db, id: threadId) else {
+                            throw SOGSError.blindedLookupMissingCommunityInfo
+                        }
+                        
+                        return .communityInbox(
+                            server: lookup.openGroupServer,
+                            openGroupPublicKey: lookup.openGroupPublicKey,
+                            blindedPublicKey: threadId
+                        )
+                    }
+                    
+                    return .contact(publicKey: threadId)
+                
+                case .legacyGroup, .group: return .group(publicKey: threadId)
+                
+                case .community:
+                    guard
+                        let info: LibSession.OpenGroupUrlInfo = try? LibSession.OpenGroupUrlInfo
+                            .fetchOne(db, id: threadId)
+                    else { throw StorageError.objectNotFound }
+                    
+                    return .community(roomToken: info.roomToken, server: info.server)
+            }
+        }
+    }
+}

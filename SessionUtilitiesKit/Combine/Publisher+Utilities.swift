@@ -1,0 +1,217 @@
+// Copyright © 2022 Rangeproof Pty Ltd. All rights reserved.
+//
+// stringlint:disable
+
+import Foundation
+import Combine
+
+public protocol CombineCompatible {}
+
+public enum PublisherError: Error, CustomStringConvertible {
+    case targetPublisherIsNull
+    case invalidCollectionType
+    
+    // stringlint:ignore_contents
+    public var description: String {
+        switch self {
+            case .targetPublisherIsNull: return "The target publisher is null, likely due to a 'weak self' (PublisherError.targetPublisherIsNull)."
+            case .invalidCollectionType: return "Failed to convert array literal to desired Publisher type (PublisherError.invalidCollectionType)."
+        }
+    }
+}
+
+public extension Publisher {
+    func sink(into subject: PassthroughSubject<Output, Failure>, includeCompletions: Bool = false) -> AnyCancellable {
+        return sink(
+            receiveCompletion: { completion in
+                guard includeCompletions else { return }
+                
+                subject.send(completion: completion)
+            },
+            receiveValue: { value in subject.send(value) }
+        )
+    }
+    
+    func flatMapOptional<T, P>(
+        maxPublishers: Subscribers.Demand = .unlimited,
+        _ transform: @escaping (Self.Output) -> P?
+    ) -> AnyPublisher<T, Error> where T == P.Output, P : Publisher, P.Failure == Error {
+        return self
+            .mapError { $0 }
+            .flatMap(maxPublishers: maxPublishers) { output -> AnyPublisher<P.Output, Error> in
+                do {
+                    guard let result: AnyPublisher<T, Error> = transform(output)?.eraseToAnyPublisher() else {
+                        throw PublisherError.targetPublisherIsNull
+                    }
+                    
+                    return result
+                }
+                catch {
+                    return Fail<P.Output, Error>(error: error)
+                        .eraseToAnyPublisher()
+                }
+            }
+            .eraseToAnyPublisher()
+    }
+    
+    func tryFlatMap<T, P>(
+        maxPublishers: Subscribers.Demand = .unlimited,
+        _ transform: @escaping (Self.Output) throws -> P
+    ) -> AnyPublisher<T, Error> where T == P.Output, P : Publisher, P.Failure == Error {
+        return self
+            .mapError { $0 }
+            .flatMap(maxPublishers: maxPublishers) { output -> AnyPublisher<P.Output, Error> in
+                do {
+                    return try transform(output)
+                        .eraseToAnyPublisher()
+                }
+                catch {
+                    return Fail<P.Output, Error>(error: error)
+                        .eraseToAnyPublisher()
+                }
+            }
+            .eraseToAnyPublisher()
+    }
+    
+    func tryFlatMapOptional<T, P>(
+        maxPublishers: Subscribers.Demand = .unlimited,
+        _ transform: @escaping (Self.Output) throws -> P?
+    ) -> AnyPublisher<T, Error> where T == P.Output, P : Publisher, P.Failure == Error {
+        return self
+            .mapError { $0 }
+            .flatMap(maxPublishers: maxPublishers) { output -> AnyPublisher<P.Output, Error> in
+                do {
+                    guard let result: AnyPublisher<T, Error> = try transform(output)?.eraseToAnyPublisher() else {
+                        throw PublisherError.targetPublisherIsNull
+                    }
+                    
+                    return result
+                }
+                catch {
+                    return Fail<P.Output, Error>(error: error)
+                        .eraseToAnyPublisher()
+                }
+            }
+            .eraseToAnyPublisher()
+    }
+    
+    func catchOptional<P>(
+        _ handler: @escaping (Self.Failure) -> P?
+    ) -> AnyPublisher<P.Output, Error> where P : Publisher, Self.Output == P.Output, P.Failure == Error {
+        return self
+            .catch { error in
+                guard let result: AnyPublisher<P.Output, Error> = handler(error)?.eraseToAnyPublisher() else {
+                    return Fail<P.Output, Error>(error: PublisherError.targetPublisherIsNull)
+                        .eraseToAnyPublisher()
+                }
+                
+                return result
+            }
+            .eraseToAnyPublisher()
+    }
+    
+    func subscribe<S>(
+        on scheduler: S,
+        options: S.SchedulerOptions? = nil,
+        using dependencies: Dependencies
+    ) -> AnyPublisher<Output, Failure> where S: Scheduler {
+        guard !dependencies.forceSynchronous else { return self.eraseToAnyPublisher() }
+        
+        return self.subscribe(on: scheduler, options: options)
+            .eraseToAnyPublisher()
+    }
+    
+    func receive<S>(
+        on scheduler: S,
+        options: S.SchedulerOptions? = nil,
+        using dependencies: Dependencies
+    ) -> AnyPublisher<Output, Failure> where S: Scheduler {
+        guard !dependencies.forceSynchronous else { return self.eraseToAnyPublisher() }
+        
+        return self.receive(on: scheduler, options: options)
+            .eraseToAnyPublisher()
+    }
+    
+    func manualRefreshFrom(_ refreshTrigger: some Publisher<Void, Never>) -> AnyPublisher<Output, Failure> {
+        return Publishers
+            .CombineLatest(refreshTrigger.prepend(()).setFailureType(to: Failure.self), self)
+            .map { _, value in value }
+            .eraseToAnyPublisher()
+    }
+    
+    func withPrevious() -> AnyPublisher<(previous: Output?, current: Output), Failure> {
+        scan(Optional<(Output?, Output)>.none) { ($0?.1, $1) }
+            .compactMap { $0 }
+            .eraseToAnyPublisher()
+    }
+    
+    func withPrevious(_ initialPreviousValue: Output) -> AnyPublisher<(previous: Output, current: Output), Failure> {
+        scan((initialPreviousValue, initialPreviousValue)) { ($0.1, $1) }.eraseToAnyPublisher()
+    }
+}
+
+// MARK: - Convenience
+
+private final class SubscriptionManager {
+    static let shared: SubscriptionManager = SubscriptionManager()
+
+    private let lock: NSLock = NSLock()
+    private var subscriptions: [UUID: AnyCancellable] = [:]
+    
+    func store(_ subscription: AnyCancellable, for id: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        subscriptions[id] = subscription
+    }
+
+    func release(for id: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        subscriptions[id] = nil
+    }
+}
+
+public extension Publisher {
+    func sink(into subject: PassthroughSubject<Output, Failure>?, includeCompletions: Bool = false) -> AnyCancellable {
+        guard let targetSubject: PassthroughSubject<Output, Failure> = subject else { return AnyCancellable {} }
+        
+        return sink(into: targetSubject, includeCompletions: includeCompletions)
+    }
+    
+    /// Automatically retains the subscription until it emits a 'completion' event
+    func sinkUntilComplete(
+        receiveCompletion: ((Subscribers.Completion<Failure>) -> Void)? = nil,
+        receiveValue: ((Output) -> Void)? = nil
+    ) {
+        let id: UUID = UUID()
+        let cancellable: AnyCancellable = self
+            .sink(
+                receiveCompletion: { result in
+                    receiveCompletion?(result)
+                    
+                    SubscriptionManager.shared.release(for: id)
+                },
+                receiveValue: (receiveValue ?? { _ in })
+            )
+        
+        SubscriptionManager.shared.store(cancellable, for: id)
+    }
+}
+
+extension AnyPublisher: @retroactive ExpressibleByArrayLiteral where Output: RangeReplaceableCollection {
+    public init(arrayLiteral elements: Output.Element...) {
+        self = Just(Output(elements)).setFailureType(to: Failure.self).eraseToAnyPublisher()
+    }
+}
+
+public extension AnyPublisher where Failure == Error {
+    static func lazy(_ closure: @escaping () throws -> Output) -> Self {
+        return Deferred {
+            Future { promise in
+                do { promise(.success(try closure())) }
+                catch { promise(.failure(error)) }
+            }
+        }
+        .eraseToAnyPublisher()
+    }
+}

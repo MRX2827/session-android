@@ -1,0 +1,23 @@
+// Copyright © 2023 Rangeproof Pty Ltd. All rights reserved.
+//
+// stringlint:disable
+
+import Foundation
+
+public enum NotificationCategory: Int, CaseIterable, Equatable {
+    case incomingMessage
+    case errorMessage
+    case threadlessErrorMessage
+    case info
+}
+
+public extension NotificationCategory {
+    var identifier: String {
+        switch self {
+            case .incomingMessage: return "Session.AppNotificationCategory.incomingMessage"
+            case .errorMessage: return "Session.AppNotificationCategory.errorMessage"
+            case .threadlessErrorMessage: return "Session.AppNotificationCategory.threadlessErrorMessage"
+            case .info: return " Session.AppNotificationCategory.info"
+        }
+    }
+}

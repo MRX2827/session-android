@@ -1,0 +1,598 @@
+//  Copyright (c) 2019 Open Whisper Systems. All rights reserved.
+
+import UIKit
+import SessionUIKit
+import SessionUtilitiesKit
+
+@objc
+public protocol ImageEditorViewDelegate: AnyObject {
+    func imageEditor(presentFullScreenView viewController: UIViewController,
+                     isTransparent: Bool)
+    func imageEditorUpdateNavigationBar()
+}
+
+// MARK: -
+
+// A view for editing outgoing image attachments.
+// It can also be used to render the final output.
+@objc
+public class ImageEditorView: UIView {
+
+    weak var delegate: ImageEditorViewDelegate?
+
+    private let dependencies: Dependencies
+    private let model: ImageEditorModel
+    private let canvasView: ImageEditorCanvasView
+    
+    private lazy var uneditableImageView: SessionImageView = {
+        let result: SessionImageView = SessionImageView(dataManager: dependencies[singleton: .imageDataManager])
+        result.contentMode = .scaleAspectFit
+        
+        return result
+    }()
+
+    // TODO: We could hang this on the model or make this static
+    //       if we wanted more color continuity.
+    private var currentColor = ImageEditorColor.defaultColor()
+    
+    /// The share extension has limited RAM (~120Mb on an iPhone X) so only allow image editing if there is likely enough RAM to do
+    /// so (if there isn't then it would just crash when trying to normalise the image since that requires `3x` RAM in order to allocate the
+    /// buffers needed for manipulating the image data), in order to avoid this we check if the estimated RAM usage is smaller than `80%`
+    /// of the currently available RAM and if not we don't allow image editing (instead we load the image in a `SessionImageView`
+    /// which falls back to lazy `UIImage` loading due to the memory limits)
+    public var canSupportImageEditing: Bool {
+        #if targetEnvironment(simulator)
+        /// On the simulator `os_proc_available_memory` seems to always return `0` so just assume we have enough memort
+        return true
+        #else
+        let estimatedMemorySize: Int = Int(floor((model.srcImageSizePixels.width * model.srcImageSizePixels.height * 4)))
+        let estimatedMemorySizeToLoad: Int = (estimatedMemorySize * 3)
+        let currentAvailableMemory: Int = os_proc_available_memory()
+        
+        return (estimatedMemorySizeToLoad < Int(floor(CGFloat(currentAvailableMemory) * 0.8)))
+        #endif
+    }
+
+    public required init(model: ImageEditorModel, delegate: ImageEditorViewDelegate, using dependencies: Dependencies) {
+        self.dependencies = dependencies
+        self.model = model
+        self.delegate = delegate
+        self.canvasView = ImageEditorCanvasView(model: model, using: dependencies)
+
+        super.init(frame: .zero)
+
+        model.add(observer: self)
+    }
+
+    @available(*, unavailable, message: "use other init() instead.")
+    required public init?(coder aDecoder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    // MARK: - Views
+
+    private var moveTextGestureRecognizer: ImageEditorPanGestureRecognizer?
+    private var tapGestureRecognizer: UITapGestureRecognizer?
+    private var pinchGestureRecognizer: ImageEditorPinchGestureRecognizer?
+
+    @objc
+    public func configureSubviews() -> Bool {
+        if canSupportImageEditing {
+            canvasView.configureSubviews()
+            self.addSubview(canvasView)
+            canvasView.pin(to: self)
+        }
+        else {
+            uneditableImageView.loadImage(model.src)
+            self.addSubview(uneditableImageView)
+            uneditableImageView.pin(to: self)
+        }
+
+        self.isUserInteractionEnabled = true
+
+        let moveTextGestureRecognizer = ImageEditorPanGestureRecognizer(target: self, action: #selector(handleMoveTextGesture(_:)))
+        moveTextGestureRecognizer.maximumNumberOfTouches = 1
+        moveTextGestureRecognizer.referenceView = canvasView.gestureReferenceView
+        moveTextGestureRecognizer.delegate = self
+        self.addGestureRecognizer(moveTextGestureRecognizer)
+        self.moveTextGestureRecognizer = moveTextGestureRecognizer
+
+        let tapGestureRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleTapGesture(_:)))
+        self.addGestureRecognizer(tapGestureRecognizer)
+        self.tapGestureRecognizer = tapGestureRecognizer
+
+        let pinchGestureRecognizer = ImageEditorPinchGestureRecognizer(target: self, action: #selector(handlePinchGesture(_:)))
+        pinchGestureRecognizer.referenceView = canvasView.gestureReferenceView
+        self.addGestureRecognizer(pinchGestureRecognizer)
+        self.pinchGestureRecognizer = pinchGestureRecognizer
+
+        // De-conflict the GRs.
+        //        editorGestureRecognizer.require(toFail: tapGestureRecognizer)
+        //        editorGestureRecognizer.require(toFail: pinchGestureRecognizer)
+
+        return true
+    }
+
+    // MARK: - Navigation Bar
+
+    private func updateNavigationBar() {
+        delegate?.imageEditorUpdateNavigationBar()
+    }
+
+    public func navigationBarItems() -> [UIView] {
+        guard !shouldHideControls else {
+            return []
+        }
+
+        let canEditImage: Bool = canSupportImageEditing
+        let undoButton = navigationBarButton(
+            imageName: "image_editor_undo",
+            enabled: canEditImage,
+            selector: #selector(didTapUndo(sender:))
+        )
+        let brushButton = navigationBarButton(
+            imageName: "image_editor_brush",
+            enabled: canEditImage,
+            selector: #selector(didTapBrush(sender:))
+        )
+        let cropButton = navigationBarButton(
+            imageName: "image_editor_crop",
+            enabled: canEditImage,
+            selector: #selector(didTapCrop(sender:))
+        )
+        let newTextButton = navigationBarButton(
+            imageName: "image_editor_text",
+            enabled: canEditImage,
+            selector: #selector(didTapNewText(sender:))
+        )
+
+        var buttons: [UIView]
+        if model.canUndo() {
+            buttons = [undoButton, newTextButton, brushButton, cropButton]
+        } else {
+            buttons = [newTextButton, brushButton, cropButton]
+        }
+
+        return buttons
+    }
+
+    public var shouldHideControls: Bool {
+        // Hide controls during "text item move".
+        return movingTextItem != nil
+    }
+
+    // MARK: - Actions
+
+    @objc func didTapUndo(sender: UIButton) {
+        guard model.canUndo() else {
+            Log.error("[ImageEditorView] Can't undo.")
+            return
+        }
+        model.undo()
+    }
+
+    @objc func didTapBrush(sender: UIButton) {
+        let brushView = ImageEditorBrushViewController(
+            delegate: self,
+            model: model,
+            currentColor: currentColor,
+            bottomInset: ((self.superview?.frame.height ?? 0) - self.frame.height),
+            using: dependencies
+        )
+        self.delegate?.imageEditor(presentFullScreenView: brushView,
+                                   isTransparent: false)
+    }
+
+    @objc func didTapCrop(sender: UIButton) {
+        presentCropTool()
+    }
+
+    @objc func didTapNewText(sender: UIButton) {
+        createNewTextItem()
+    }
+
+    private func createNewTextItem() {
+        let viewSize = canvasView.gestureReferenceView.bounds.size
+        let imageSize =  model.srcImageSizePixels
+        let imageFrame = ImageEditorCanvasView.imageFrame(forViewSize: viewSize, imageSize: imageSize,
+                                                          transform: model.currentTransform())
+
+        let textWidthPoints = viewSize.width * ImageEditorTextItem.kDefaultUnitWidth
+        let textWidthUnit = textWidthPoints / imageFrame.size.width
+
+        // New items should be aligned "upright", so they should have the _opposite_
+        // of the current transform rotation.
+        let rotationRadians = -model.currentTransform().rotationRadians
+        // Similarly, the size of the text item shuo
+        let scaling = 1 / model.currentTransform().scaling
+
+        let textItem = ImageEditorTextItem.empty(withColor: currentColor,
+                                                 unitWidth: textWidthUnit,
+                                                 fontReferenceImageWidth: imageFrame.size.width,
+                                                 scaling: scaling,
+                                                 rotationRadians: rotationRadians)
+
+        edit(textItem: textItem, isNewItem: true)
+    }
+
+    @objc func didTapDone(sender: UIButton) {}
+
+    // MARK: - Tap Gesture
+
+    @objc
+    public func handleTapGesture(_ gestureRecognizer: UIGestureRecognizer) {
+        Log.assertOnMainThread()
+
+        guard gestureRecognizer.state == .recognized else {
+            Log.error("[ImageEditorView] Unexpected state.")
+            return
+        }
+
+        let location = gestureRecognizer.location(in: canvasView.gestureReferenceView)
+        guard let textLayer = self.textLayer(forLocation: location) else {
+            // If there is no text item under the "tap", start a new one.
+            createNewTextItem()
+            return
+        }
+
+        guard let textItem = model.item(forId: textLayer.itemId) as? ImageEditorTextItem else {
+            Log.error("[ImageEditorView] Missing or invalid text item.")
+            return
+        }
+
+        edit(textItem: textItem, isNewItem: false)
+    }
+
+    // MARK: - Pinch Gesture
+
+    // These properties are valid while moving a text item.
+    private var pinchingTextItem: ImageEditorTextItem?
+    private var pinchHasChanged = false
+
+    @objc
+    public func handlePinchGesture(_ gestureRecognizer: ImageEditorPinchGestureRecognizer) {
+        Log.assertOnMainThread()
+
+        // We could undo an in-progress pinch if the gesture is cancelled, but it seems gratuitous.
+
+        switch gestureRecognizer.state {
+        case .began:
+            let pinchState = gestureRecognizer.pinchStateStart
+            guard let textLayer = self.textLayer(forLocation: pinchState.centroid) else {
+                // The pinch needs to start centered on a text item.
+                return
+            }
+            guard let textItem = model.item(forId: textLayer.itemId) as? ImageEditorTextItem else {
+                Log.error("[ImageEditorView] Missing or invalid text item.")
+                return
+            }
+            pinchingTextItem = textItem
+            pinchHasChanged = false
+        case .changed, .ended:
+            guard let textItem = pinchingTextItem else {
+                return
+            }
+
+            let view = self.canvasView.gestureReferenceView
+            let viewBounds = view.bounds
+            let locationStart = gestureRecognizer.pinchStateStart.centroid
+            let locationNow = gestureRecognizer.pinchStateLast.centroid
+            let gestureStartImageUnit = ImageEditorCanvasView.locationImageUnit(forLocationInView: locationStart,
+                                                                          viewBounds: viewBounds,
+                                                                          model: self.model,
+                                                                          transform: self.model.currentTransform())
+            let gestureNowImageUnit = ImageEditorCanvasView.locationImageUnit(forLocationInView: locationNow,
+                                                                        viewBounds: viewBounds,
+                                                                        model: self.model,
+                                                                        transform: self.model.currentTransform())
+            let gestureDeltaImageUnit = gestureNowImageUnit.subtracting(gestureStartImageUnit)
+            let unitCenter = textItem.unitCenter.adding(gestureDeltaImageUnit).clamp01()
+
+            // NOTE: We use max(1, ...) to avoid divide-by-zero.
+            let newScaling = (textItem.scaling * gestureRecognizer.pinchStateLast.distance / max(1.0, gestureRecognizer.pinchStateStart.distance))
+                .clamp(ImageEditorTextItem.kMinScaling, ImageEditorTextItem.kMaxScaling)
+
+            let newRotationRadians = textItem.rotationRadians + gestureRecognizer.pinchStateLast.angleRadians - gestureRecognizer.pinchStateStart.angleRadians
+
+            let newItem = textItem.copy(unitCenter: unitCenter).copy(scaling: newScaling,
+                                                                     rotationRadians: newRotationRadians)
+
+            if pinchHasChanged {
+                model.replace(item: newItem, suppressUndo: true)
+            } else {
+                model.replace(item: newItem, suppressUndo: false)
+                pinchHasChanged = true
+            }
+
+            if gestureRecognizer.state == .ended {
+                pinchingTextItem = nil
+            }
+        default:
+            pinchingTextItem = nil
+        }
+    }
+
+    // MARK: - Editor Gesture
+
+    // These properties are valid while moving a text item.
+    private var movingTextItem: ImageEditorTextItem? {
+        didSet {
+            updateNavigationBar()
+        }
+    }
+    private var movingTextStartUnitCenter: CGPoint?
+    private var movingTextHasMoved = false
+
+    private func textLayer(forLocation locationInView: CGPoint) -> EditorTextLayer? {
+        let viewBounds = self.canvasView.gestureReferenceView.bounds
+        let affineTransform = self.model.currentTransform().affineTransform(viewSize: viewBounds.size)
+        let locationInCanvas = locationInView
+            .subtracting(viewBounds.center)
+            .applying(affineTransform.inverted())
+            .adding(viewBounds.center)
+        return canvasView.textLayer(forLocation: locationInCanvas)
+    }
+
+    @objc
+    public func handleMoveTextGesture(_ gestureRecognizer: ImageEditorPanGestureRecognizer) {
+        Log.assertOnMainThread()
+
+        // We could undo an in-progress move if the gesture is cancelled, but it seems gratuitous.
+
+        switch gestureRecognizer.state {
+        case .began:
+            guard let locationStart = gestureRecognizer.locationFirst else {
+                Log.error("[ImageEditorView] Missing locationStart.")
+                return
+            }
+            guard let textLayer = self.textLayer(forLocation: locationStart) else {
+                Log.error("[ImageEditorView] No text layer")
+                return
+            }
+            guard let textItem = model.item(forId: textLayer.itemId) as? ImageEditorTextItem else {
+                Log.error("[ImageEditorView] Missing or invalid text item.")
+                return
+            }
+            movingTextItem = textItem
+            movingTextStartUnitCenter = textItem.unitCenter
+            movingTextHasMoved = false
+
+        case .changed, .ended:
+            guard let textItem = movingTextItem else {
+                return
+            }
+            guard let locationStart = gestureRecognizer.locationFirst else {
+                Log.error("[ImageEditorView] Missing locationStart.")
+                return
+            }
+            guard let movingTextStartUnitCenter = movingTextStartUnitCenter else {
+                Log.error("[ImageEditorView] Missing movingTextStartUnitCenter.")
+                return
+            }
+
+            let view = self.canvasView.gestureReferenceView
+            let viewBounds = view.bounds
+            let locationInView = gestureRecognizer.location(in: view)
+            let gestureStartImageUnit = ImageEditorCanvasView.locationImageUnit(forLocationInView: locationStart,
+                                                                          viewBounds: viewBounds,
+                                                                          model: self.model,
+                                                                          transform: self.model.currentTransform())
+            let gestureNowImageUnit = ImageEditorCanvasView.locationImageUnit(forLocationInView: locationInView,
+                                                                        viewBounds: viewBounds,
+                                                                        model: self.model,
+                                                                        transform: self.model.currentTransform())
+            let gestureDeltaImageUnit = gestureNowImageUnit.subtracting(gestureStartImageUnit)
+            let unitCenter = movingTextStartUnitCenter.adding(gestureDeltaImageUnit).clamp01()
+            let newItem = textItem.copy(unitCenter: unitCenter)
+
+            if movingTextHasMoved {
+                model.replace(item: newItem, suppressUndo: true)
+            } else {
+                model.replace(item: newItem, suppressUndo: false)
+                movingTextHasMoved = true
+            }
+
+            if gestureRecognizer.state == .ended {
+                movingTextItem = nil
+            }
+        default:
+            movingTextItem = nil
+        }
+    }
+
+    // MARK: - Brush
+
+    // These properties are non-empty while drawing a stroke.
+    private var currentStroke: ImageEditorStrokeItem?
+    private var currentStrokeSamples = [ImageEditorStrokeItem.StrokeSample]()
+
+    @objc
+    public func handleBrushGesture(_ gestureRecognizer: UIGestureRecognizer) {
+        Log.assertOnMainThread()
+
+        let removeCurrentStroke = {
+            if let stroke = self.currentStroke {
+                self.model.remove(item: stroke)
+            }
+            self.currentStroke = nil
+            self.currentStrokeSamples.removeAll()
+        }
+        let tryToAppendStrokeSample = {
+            let view = self.canvasView.gestureReferenceView
+            let viewBounds = view.bounds
+            let locationInView = gestureRecognizer.location(in: view)
+            let newSample = ImageEditorCanvasView.locationImageUnit(forLocationInView: locationInView,
+                                                              viewBounds: viewBounds,
+                                                              model: self.model,
+                                                              transform: self.model.currentTransform())
+
+            if let prevSample = self.currentStrokeSamples.last,
+                prevSample == newSample {
+                // Ignore duplicate samples.
+                return
+            }
+            self.currentStrokeSamples.append(newSample)
+        }
+
+        let strokeColor = currentColor.color
+        // TODO: Tune stroke width.
+        let unitStrokeWidth = ImageEditorStrokeItem.defaultUnitStrokeWidth()
+
+        switch gestureRecognizer.state {
+        case .began:
+            removeCurrentStroke()
+
+            tryToAppendStrokeSample()
+
+            let stroke = ImageEditorStrokeItem(color: strokeColor, unitSamples: currentStrokeSamples, unitStrokeWidth: unitStrokeWidth)
+            model.append(item: stroke)
+            currentStroke = stroke
+
+        case .changed, .ended:
+            tryToAppendStrokeSample()
+
+            guard let lastStroke = self.currentStroke else {
+                Log.error("[ImageEditorView] Missing last stroke.")
+                removeCurrentStroke()
+                return
+            }
+
+            // Model items are immutable; we _replace_ the
+            // stroke item rather than modify it.
+            let stroke = ImageEditorStrokeItem(itemId: lastStroke.itemId, color: strokeColor, unitSamples: currentStrokeSamples, unitStrokeWidth: unitStrokeWidth)
+            model.replace(item: stroke, suppressUndo: true)
+
+            if gestureRecognizer.state == .ended {
+                currentStroke = nil
+                currentStrokeSamples.removeAll()
+            } else {
+                currentStroke = stroke
+            }
+        default:
+            removeCurrentStroke()
+        }
+    }
+
+    // MARK: - Edit Text Tool
+
+    private func edit(textItem: ImageEditorTextItem, isNewItem: Bool) {
+
+        // TODO:
+        let maxTextWidthPoints = model.srcImageSizePixels.width * ImageEditorTextItem.kDefaultUnitWidth
+        //        let maxTextWidthPoints = canvasView.imageView.width() * ImageEditorTextItem.kDefaultUnitWidth
+
+        let textEditor = ImageEditorTextViewController(
+            delegate: self,
+            model: model,
+            textItem: textItem,
+            isNewItem: isNewItem,
+            maxTextWidthPoints: maxTextWidthPoints,
+            bottomInset: ((self.superview?.frame.height ?? 0) - self.frame.height),
+            using: dependencies
+        )
+        self.delegate?.imageEditor(presentFullScreenView: textEditor,
+                                   isTransparent: false)
+    }
+
+    // MARK: - Crop Tool
+
+    private func presentCropTool() {
+        guard let srcImage = canvasView.loadSrcImage() else {
+            Log.error("[ImageEditorView] Couldn't load src image.")
+            return
+        }
+
+        // We want to render a preview image that "flattens" all of the brush strokes, text items,
+        // into the background image without applying the transform (e.g. rotating, etc.), so we
+        // use a default transform.
+        let previewTransform = ImageEditorTransform.defaultTransform(srcImageSizePixels: model.srcImageSizePixels)
+        guard let previewImage = ImageEditorCanvasView.renderForOutput(model: model, transform: previewTransform, using: dependencies) else {
+            Log.error("[ImageEditorView] Couldn't generate preview image.")
+            return
+        }
+
+        let cropTool = ImageEditorCropViewController(delegate: self, model: model, srcImage: srcImage, previewImage: previewImage)
+        self.delegate?.imageEditor(presentFullScreenView: cropTool,
+                                   isTransparent: false)
+    }
+}
+
+// MARK: -
+
+extension ImageEditorView: UIGestureRecognizerDelegate {
+
+    @objc public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard moveTextGestureRecognizer == gestureRecognizer else {
+            Log.error("[ImageEditorView] Unexpected gesture.")
+            return false
+        }
+
+        let location = touch.location(in: canvasView.gestureReferenceView)
+        let isInTextArea = self.textLayer(forLocation: location) != nil
+        return isInTextArea
+    }
+}
+
+// MARK: -
+
+extension ImageEditorView: ImageEditorModelObserver {
+
+    public func imageEditorModelDidChange(before: ImageEditorContents,
+                                          after: ImageEditorContents) {
+        updateNavigationBar()
+    }
+
+    public func imageEditorModelDidChange(changedItemIds: [String]) {
+        updateNavigationBar()
+    }
+}
+
+// MARK: -
+
+extension ImageEditorView: ImageEditorTextViewControllerDelegate {
+
+    public func textEditDidComplete(textItem: ImageEditorTextItem) {
+        Log.assertOnMainThread()
+
+        // Model items are immutable; we _replace_ the item rather than modify it.
+        if model.has(itemForId: textItem.itemId) {
+            model.replace(item: textItem, suppressUndo: false)
+        } else {
+            model.append(item: textItem)
+        }
+
+        self.currentColor = textItem.color
+    }
+
+    public func textEditDidDelete(textItem: ImageEditorTextItem) {
+        Log.assertOnMainThread()
+
+        if model.has(itemForId: textItem.itemId) {
+            model.remove(item: textItem)
+        }
+    }
+
+    public func textEditDidCancel() {
+    }
+}
+
+// MARK: -
+
+extension ImageEditorView: ImageEditorCropViewControllerDelegate {
+    public func cropDidComplete(transform: ImageEditorTransform) {
+        // TODO: Ignore no-change updates.
+        model.replace(transform: transform)
+    }
+
+    public func cropDidCancel() {
+        // TODO:
+    }
+}
+
+// MARK: -
+
+extension ImageEditorView: ImageEditorBrushViewControllerDelegate {
+    public func brushDidComplete(currentColor: ImageEditorColor) {
+        self.currentColor = currentColor
+    }
+}

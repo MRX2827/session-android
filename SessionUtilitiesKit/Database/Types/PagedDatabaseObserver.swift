@@ -1,0 +1,1573 @@
+// Copyright © 2022 Rangeproof Pty Ltd. All rights reserved.
+//
+// stringlint:disable
+
+import Foundation
+import Combine
+import GRDB
+import DifferenceKit
+
+// MARK: - Log.Category
+
+private extension Log.Category {
+    static let cat: Log.Category = .create("PagedDatabaseObserver", defaultLevel: .info)
+}
+
+// MARK: - PagedDatabaseObserver
+
+/// This type manages observation and paging for the provided dataQuery
+///
+/// **Note:** We **MUST** have accurate `filterSQL` and `orderSQL` values otherwise the indexing won't work
+@available(*, deprecated, message: "This type is now deprecated since we store data in both the database and libSession (and this type only observes database changes). Use the `ObservationBuilder` approach in the HomeViewModel instead")
+public class PagedDatabaseObserver<ObservedTable, T>: IdentifiableTransactionObserver where ObservedTable: TableRecord & ColumnExpressible & Identifiable, T: FetchableRecordWithRowId & Identifiable {
+    private let commitProcessingQueue: DispatchQueue = DispatchQueue(
+        label: "PagedDatabaseObserver.commitProcessingQueue",
+        qos: .userInitiated,
+        attributes: [] // Must be serial in order to avoid updates getting processed in the wrong order
+    )
+    
+    // MARK: - Variables
+    
+    private let dependencies: Dependencies
+    public let id: String = (0..<4).map { _ in "\(Storage.base32.randomElement() ?? "0")" }.joined()
+    private let pagedTableName: String
+    private let idColumnName: String
+    @ThreadSafe public var pageInfo: PagedData.PageInfo
+    
+    private let observedTableChangeTypes: [String: PagedData.ObservedChanges]
+    private let allObservedTableNames: Set<String>
+    private let observedInserts: Set<String>
+    private let observedUpdateColumns: [String: Set<String>]
+    private let observedDeletes: Set<String>
+    
+    private let joinSQL: SQL?
+    private let filterSQL: SQL
+    private let groupSQL: SQL?
+    private let orderSQL: SQL
+    private let dataQuery: ([Int64]) -> any FetchRequest<T>
+    private let associatedRecords: [ErasedAssociatedRecord]
+    
+    @ThreadSafe private var dataCache: DataCache<T> = DataCache()
+    @ThreadSafe private var isLoadingMoreData: Bool = false
+    @ThreadSafe private var isSuspended: Bool = false
+    @ThreadSafe private var isProcessingCommit: Bool = false
+    @ThreadSafeObject private var changesInCommit: Set<PagedData.TrackedChange> = []
+    @ThreadSafeObject private var pendingCommits: [Set<PagedData.TrackedChange>] = []
+    
+    /// This is a cache of `relatedRowId -> pagedRowId` grouped by `relatedTableName`
+    @ThreadSafeObject private var relationshipCache: [String: [Int64: [Int64]]] = [:]
+    private let onChangeUnsorted: (([T], PagedData.PageInfo) -> ())
+    
+    // MARK: - Initialization
+    
+    /// Create a `PagedDatabaseObserver` which triggers the callback whenever changes occur
+    ///
+    /// **Note:** The `onChangeUnsorted` could be run on any logic may need to be shifted to the UI thread
+    public init(
+        pagedTable: ObservedTable.Type,
+        pageSize: Int,
+        idColumn: ObservedTable.Columns,
+        observedChanges: [PagedData.ObservedChanges],
+        joinSQL: SQL? = nil,
+        filterSQL: SQL,
+        groupSQL: SQL? = nil,
+        orderSQL: SQL,
+        dataQuery: @escaping ([Int64]) -> any FetchRequest<T>,
+        associatedRecords: [ErasedAssociatedRecord] = [],
+        onChangeUnsorted: @escaping ([T], PagedData.PageInfo) -> (),
+        using dependencies: Dependencies
+    ) {
+        self.dependencies = dependencies
+        self.pagedTableName = pagedTable.databaseTableName
+        self.idColumnName = idColumn.name
+        self.pageInfo = PagedData.PageInfo(pageSize: pageSize)
+        self.joinSQL = joinSQL
+        self.filterSQL = filterSQL
+        self.groupSQL = groupSQL
+        self.orderSQL = orderSQL
+        self.dataQuery = dataQuery
+        self.associatedRecords = associatedRecords
+            .map { $0.settingPagedTableName(pagedTableName: pagedTable.databaseTableName) }
+        self.onChangeUnsorted = onChangeUnsorted
+        
+        // Combine the various observed changes into a single set
+        self.observedTableChangeTypes = observedChanges
+            .reduce(into: [:]) { result, next in result[next.databaseTableName] = next }
+        let allObservedChanges: [PagedData.ObservedChanges] = observedChanges
+            .appending(contentsOf: associatedRecords.flatMap { $0.observedChanges })
+        self.allObservedTableNames = allObservedChanges
+            .map { $0.databaseTableName }
+            .asSet()
+        self.observedInserts = allObservedChanges
+            .filter { $0.events.contains(.insert) }
+            .map { $0.databaseTableName }
+            .asSet()
+        self.observedUpdateColumns = allObservedChanges
+            .filter { $0.events.contains(.update) }
+            .reduce(into: [:]) { (prev: inout [String: Set<String>], next: PagedData.ObservedChanges) in
+                guard !next.columns.isEmpty else { return }
+                
+                prev[next.databaseTableName] = (prev[next.databaseTableName] ?? [])
+                    .inserting(contentsOf: next.columns.asSet())
+            }
+        self.observedDeletes = allObservedChanges
+            .filter { $0.events.contains(.delete) }
+            .map { $0.databaseTableName }
+            .asSet()
+    }
+    
+    // MARK: - TransactionObserver
+    
+    public func observes(eventsOfKind eventKind: DatabaseEventKind) -> Bool {
+        switch eventKind {
+            case .insert(let tableName): return self.observedInserts.contains(tableName)
+            case .delete(let tableName): return self.observedDeletes.contains(tableName)
+            
+            case .update(let tableName, let columnNames):
+                return (self.observedUpdateColumns[tableName]?
+                    .intersection(columnNames)
+                    .isEmpty == false)
+        }
+    }
+    
+    public func databaseDidChange(with event: DatabaseEvent) {
+        // This will get called whenever the `observes(eventsOfKind:)` returns
+        // true and will include all changes which occurred in the commit so we
+        // need to ignore any non-observed tables, unfortunately we also won't
+        // know if the changes to observed tables are actually relevant yet as
+        // changes only include table and column info at this stage
+        guard allObservedTableNames.contains(event.tableName) else { return }
+        
+        // When generating the tracked change we need to check if the change was
+        // a deletion to a related table (if so then once the change is performed
+        // there won't be a way to associated the deleted related record to the
+        // original so we need to retrieve the association in here)
+        let trackedChange: PagedData.TrackedChange = {
+            guard event.tableName != pagedTableName && event.kind == .delete else {
+                return PagedData.TrackedChange(event: event)
+            }
+            
+            // Retrieve the pagedRowId for the related value that is getting deleted
+            return PagedData.TrackedChange(
+                event: event,
+                pagedRowIdsForRelatedDeletion: relationshipCache[event.tableName]?[event.rowID]
+            )
+        }()
+        
+        // The 'event' object only exists during this method so we need to copy the info
+        // from it, otherwise it will cease to exist after this metod call finishes
+        _changesInCommit.performUpdate { $0.inserting(trackedChange) }
+    }
+    
+    /// We will process all updates which come through this method even if 'onChange' is null because if the UI stops observing and
+    /// then starts again later we don't want to have missed any changes which happened while the UI wasn't subscribed (and doing
+    /// a full re-query seems painful...)
+    ///
+    /// **Note:** This function is generally called within the DBWrite thread but we don't actually need write access to process the
+    /// commit, in order to avoid blocking the DBWrite thread we dispatch to a serial `commitProcessingQueue` to process the
+    /// incoming changes (in the past not doing so was resulting in hanging when there was a lot of activity happening)
+    public func databaseDidCommit(_ db: Database) {
+        // If we are suspended then ignore any new database changes that come through (the
+        // assumption is that `reload` will be called when resuming)
+        guard !self.isSuspended else {
+            // Clear any pending changes that might have accumulated just before suspension.
+            _changesInCommit.performUpdate { _ in [] }
+            return
+        }
+
+        // If there were no pending changes in the commit then do nothing
+        guard !self.changesInCommit.isEmpty else { return }
+        
+        // Since we can't be sure the behaviours of 'databaseDidChange' and 'databaseDidCommit'
+        // won't change in the future we extract and clear the values in 'changesInCommit' since
+        // it's '@ThreadSafe' so will different threads modifying the data resulting in us
+        // missing a change
+        var committedChanges: Set<PagedData.TrackedChange> = []
+        
+        self._changesInCommit.performUpdate { cachedChanges in
+            committedChanges = cachedChanges
+            return []
+        }
+        _pendingCommits.performUpdate { $0.appending(committedChanges) }
+        triggerNextCommitProcessing()
+    }
+    
+    private func triggerNextCommitProcessing() {
+        commitProcessingQueue.async { [weak self] in
+            guard let self = self else { return }
+            guard !self.isProcessingCommit && !pendingCommits.isEmpty else { return }
+            
+            self.isProcessingCommit = true
+            let changesToProcess: Set<PagedData.TrackedChange> = self._pendingCommits.performUpdateAndMap { pending in
+                var remainingChanges: [Set<PagedData.TrackedChange>] = pending
+                let nextCommit: Set<PagedData.TrackedChange> = remainingChanges.removeFirst()
+                
+                return (remainingChanges, nextCommit)
+            }
+            
+            self.processDatabaseCommit(committedChanges: changesToProcess)
+        }
+    }
+    
+    private func processDatabaseCommit(committedChanges: Set<PagedData.TrackedChange>) {
+        typealias AssociatedDataInfo = [(hasChanges: Bool, data: ErasedAssociatedRecord)]
+        typealias UpdatedData = (
+            cache: DataCache<T>,
+            pageInfo: PagedData.PageInfo,
+            hasChanges: Bool,
+            updatedRelationships: [String: [Int64: [Int64]]],
+            associatedData: AssociatedDataInfo
+        )
+        
+        // Store the instance variables locally to avoid unwrapping
+        let dataCache: DataCache<T> = self.dataCache
+        let pageInfo: PagedData.PageInfo = self.pageInfo
+        let pagedTableName: String = self.pagedTableName
+        let joinSQL: SQL? = self.joinSQL
+        let orderSQL: SQL = self.orderSQL
+        let filterSQL: SQL = self.filterSQL
+        let dataQuery: ([Int64]) -> any FetchRequest<T> = self.dataQuery
+        let associatedRecords: [ErasedAssociatedRecord] = self.associatedRecords
+        let observedTableChangeTypes: [String: PagedData.ObservedChanges] = self.observedTableChangeTypes
+        let relatedTables: [PagedData.ObservedChanges] = self.observedTableChangeTypes.values.filter { change in
+            change.databaseTableName != pagedTableName &&
+            change.joinToPagedType != nil
+        }
+        let getAssociatedDataInfo: (ObservingDatabase, PagedData.PageInfo) -> AssociatedDataInfo = { db, updatedPageInfo in
+            associatedRecords.map { associatedRecord in
+                let hasChanges: Bool = associatedRecord.tryUpdateForDatabaseCommit(
+                    db,
+                    changes: committedChanges,
+                    joinSQL: joinSQL,
+                    orderSQL: orderSQL,
+                    filterSQL: filterSQL,
+                    pageInfo: updatedPageInfo
+                )
+                
+                return (hasChanges, associatedRecord)
+            }
+        }
+        
+        // Determine if there were any direct or related data changes
+        let directChanges: Set<PagedData.TrackedChange> = committedChanges
+            .filter { $0.tableName == pagedTableName }
+        let relatedChanges: [String: [PagedData.TrackedChange]] = committedChanges
+            .filter { $0.tableName != pagedTableName }
+            .filter { $0.kind != .delete }
+            .reduce(into: [:]) { result, next in
+                guard observedTableChangeTypes[next.tableName] != nil else { return }
+                
+                result[next.tableName] = (result[next.tableName] ?? []).appending(next)
+            }
+        let deletionChanges: [Int64] = directChanges
+            .filter { $0.kind == .delete }
+            .map { $0.rowId }
+        let relatedDeletions: [PagedData.TrackedChange] = committedChanges
+            .filter { $0.tableName != pagedTableName }
+            .filter { $0.kind == .delete }
+        let pagedRowIdsForRelatedChanges: Set<Int64> = {
+            guard !relatedChanges.isEmpty else { return [] }
+            
+            return Set(relatedChanges.values.flatMap { changes in
+                changes.flatMap { change in
+                    (self.relationshipCache[change.tableName]?[change.rowId] ?? [])
+                }
+            })
+        }()
+        
+        /// Process and retrieve the updated data
+        Task(priority: .high) { [weak self, dependencies] in
+            do {
+                let updatedData: UpdatedData = try await dependencies[singleton: .storage].read { db in
+                    /// If there aren't any direct or related changes then early-out
+                    guard !directChanges.isEmpty || !relatedChanges.isEmpty || !relatedDeletions.isEmpty else {
+                        return (dataCache, pageInfo, false, [:], getAssociatedDataInfo(db, pageInfo))
+                    }
+                    
+                    /// Store a mutable copies of the dataCache and pageInfo for updating
+                    var updatedDataCache: DataCache<T> = dataCache
+                    var updatedPageInfo: PagedData.PageInfo = pageInfo
+                    let oldDataCount: Int = dataCache.count
+                    
+                    /// First remove any items which have been deleted
+                    if !deletionChanges.isEmpty {
+                        updatedDataCache = updatedDataCache.deleting(rowIds: deletionChanges)
+                        
+                        /// Make sure there were actually changes
+                        if updatedDataCache.count != oldDataCount {
+                            let dataSizeDiff: Int = (updatedDataCache.count - oldDataCount)
+                            
+                            updatedPageInfo = PagedData.PageInfo(
+                                pageSize: updatedPageInfo.pageSize,
+                                pageOffset: updatedPageInfo.pageOffset,
+                                currentCount: (updatedPageInfo.currentCount + dataSizeDiff),
+                                totalCount: (updatedPageInfo.totalCount + dataSizeDiff)
+                            )
+                        }
+                    }
+                    
+                    /// If there are no inserted/updated rows then trigger then early-out
+                    let changesToQuery: [PagedData.TrackedChange] = directChanges
+                        .filter { $0.kind != .delete }
+                    
+                    guard !changesToQuery.isEmpty || !relatedChanges.isEmpty || !relatedDeletions.isEmpty else {
+                        let associatedData: AssociatedDataInfo = getAssociatedDataInfo(db, updatedPageInfo)
+                        return (updatedDataCache, updatedPageInfo, !deletionChanges.isEmpty, [:], associatedData)
+                    }
+                    
+                    /// Next we need to determine if any related changes were associated to the pagedData we are observing, if
+                    /// they aren't (and there were no other direct changes) we can early-out
+                    guard !changesToQuery.isEmpty || !pagedRowIdsForRelatedChanges.isEmpty || !relatedDeletions.isEmpty else {
+                        let associatedData: AssociatedDataInfo = getAssociatedDataInfo(db, updatedPageInfo)
+                        return (updatedDataCache, updatedPageInfo, !deletionChanges.isEmpty, [:], associatedData)
+                    }
+                    
+                    /// Fetch the indexes of the rowIds so we can determine whether they should be added to the screen
+                    let directRowIds: Set<Int64> = changesToQuery.map { $0.rowId }.asSet()
+                    let pagedRowIdsForRelatedDeletions: Set<Int64> = relatedDeletions
+                        .compactMap { $0.pagedRowIdsForRelatedDeletion }
+                        .flatMap { $0 }
+                        .asSet()
+                    let itemIndexes: [PagedData.RowIndexInfo] = PagedData.indexes(
+                        db,
+                        rowIds: Array(directRowIds),
+                        tableName: pagedTableName,
+                        requiredJoinSQL: joinSQL,
+                        orderSQL: orderSQL,
+                        filterSQL: filterSQL
+                    )
+                    let relatedChangeIndexes: [PagedData.RowIndexInfo] = PagedData.indexes(
+                        db,
+                        rowIds: Array(pagedRowIdsForRelatedChanges),
+                        tableName: pagedTableName,
+                        requiredJoinSQL: joinSQL,
+                        orderSQL: orderSQL,
+                        filterSQL: filterSQL
+                    )
+                    let relatedDeletionIndexes: [PagedData.RowIndexInfo] = PagedData.indexes(
+                        db,
+                        rowIds: Array(pagedRowIdsForRelatedDeletions),
+                        tableName: pagedTableName,
+                        requiredJoinSQL: joinSQL,
+                        orderSQL: orderSQL,
+                        filterSQL: filterSQL
+                    )
+                    
+                    /// Determine if the indexes for the row ids should be displayed on the screen and remove any which
+                    /// shouldn't - values less than 'currentCount' or if there is at least one value less than 'currentCount' and the
+                    /// indexes are sequential (ie. more than the current loaded content was added at once)
+                    func determineValidChanges(for indexInfo: [PagedData.RowIndexInfo]) -> [Int64] {
+                        let indexes: [Int64] = Array(indexInfo
+                            .map { $0.rowIndex }
+                            .sorted()
+                            .asSet())
+                        let indexesAreSequential: Bool = (indexes.map { $0 - 1 }.dropFirst() == indexes.dropLast())
+                        let hasOneValidIndex: Bool = indexInfo.contains(where: { info -> Bool in
+                            info.rowIndex >= updatedPageInfo.pageOffset && (
+                                info.rowIndex < updatedPageInfo.currentCount || (
+                                    updatedPageInfo.currentCount < updatedPageInfo.pageSize &&
+                                    info.rowIndex <= (updatedPageInfo.pageOffset + updatedPageInfo.pageSize)
+                                )
+                            )
+                        })
+                        
+                        return (indexesAreSequential && hasOneValidIndex ?
+                            indexInfo.map { $0.rowId } :
+                            indexInfo
+                                .filter { info -> Bool in
+                                    info.rowIndex >= updatedPageInfo.pageOffset && (
+                                        info.rowIndex < updatedPageInfo.currentCount || (
+                                            updatedPageInfo.currentCount < updatedPageInfo.pageSize &&
+                                            info.rowIndex <= (updatedPageInfo.pageOffset + updatedPageInfo.pageSize)
+                                        )
+                                    )
+                                }
+                                .map { info -> Int64 in info.rowId }
+                        )
+                    }
+                    let validChangeRowIds: [Int64] = determineValidChanges(for: itemIndexes)
+                    let validRelatedChangeRowIds: [Int64] = determineValidChanges(for: relatedChangeIndexes)
+                    let validRelatedDeletionRowIds: [Int64] = determineValidChanges(for: relatedDeletionIndexes)
+                    let countBefore: Int = itemIndexes.filter { $0.rowIndex < updatedPageInfo.pageOffset }.count
+                    
+                    /// If the number of indexes doesn't match the number of rowIds then it means something changed resulting
+                    /// in an item being filtered out
+                    func performRemovalsIfNeeded(for rowIds: Set<Int64>, indexes: [PagedData.RowIndexInfo]) {
+                        let uniqueIndexes: Set<Int64> = indexes.map { $0.rowId }.asSet()
+                        
+                        /// If they have the same count then nothin was filtered out so do nothing
+                        guard rowIds.count != uniqueIndexes.count else { return }
+                        
+                        /// Otherwise something was probably removed so try to remove it from the cache
+                        let rowIdsRemoved: Set<Int64> = rowIds.subtracting(uniqueIndexes)
+                        let preDeletionCount: Int = updatedDataCache.count
+                        updatedDataCache = updatedDataCache.deleting(rowIds: Array(rowIdsRemoved))
+
+                        /// Lastly make sure there were actually changes before updating the page info
+                        guard updatedDataCache.count != preDeletionCount else { return }
+                        
+                        let dataSizeDiff: Int = (updatedDataCache.count - preDeletionCount)
+
+                        updatedPageInfo = PagedData.PageInfo(
+                            pageSize: updatedPageInfo.pageSize,
+                            pageOffset: updatedPageInfo.pageOffset,
+                            currentCount: (updatedPageInfo.currentCount + dataSizeDiff),
+                            totalCount: (updatedPageInfo.totalCount + dataSizeDiff)
+                        )
+                    }
+                    
+                    /// Actually perform any required removals
+                    performRemovalsIfNeeded(for: directRowIds, indexes: itemIndexes)
+                    performRemovalsIfNeeded(for: pagedRowIdsForRelatedChanges, indexes: relatedChangeIndexes)
+                    performRemovalsIfNeeded(for: pagedRowIdsForRelatedDeletions, indexes: relatedDeletionIndexes)
+                    
+                    /// Update the offset and totalCount even if the rows are outside of the current page (need to in order to ensure
+                    /// the 'load more' sections are accurate)
+                    updatedPageInfo = PagedData.PageInfo(
+                        pageSize: updatedPageInfo.pageSize,
+                        pageOffset: (updatedPageInfo.pageOffset + countBefore),
+                        currentCount: updatedPageInfo.currentCount,
+                        totalCount: (
+                            updatedPageInfo.totalCount +
+                            changesToQuery
+                                .filter { $0.kind == .insert }
+                                .count
+                        )
+                    )
+
+                    /// If there are no valid row ids then early-out (at this point the pageInfo would have changed so we want to
+                    /// flat 'hasChanges' as true)
+                    guard !validChangeRowIds.isEmpty || !validRelatedChangeRowIds.isEmpty || !validRelatedDeletionRowIds.isEmpty else {
+                        let associatedData: AssociatedDataInfo = getAssociatedDataInfo(db, updatedPageInfo)
+                        return (updatedDataCache, updatedPageInfo, true, [:], associatedData)
+                    }
+                    
+                    /// Fetch the inserted/updated rows
+                    let targetRowIds: [Int64] = Array((validChangeRowIds + validRelatedChangeRowIds + validRelatedDeletionRowIds).asSet())
+                    let updatedItems: [T] = try dataQuery(targetRowIds).fetchAll(db)
+                    updatedDataCache = updatedDataCache.upserting(items: updatedItems)
+                    
+                    /// Update the currentCount for the upserted data
+                    let dataSizeDiff: Int = (updatedDataCache.count - oldDataCount)
+                    updatedPageInfo = PagedData.PageInfo(
+                        pageSize: updatedPageInfo.pageSize,
+                        pageOffset: updatedPageInfo.pageOffset,
+                        currentCount: (updatedPageInfo.currentCount + dataSizeDiff),
+                        totalCount: updatedPageInfo.totalCount
+                    )
+                    
+                    let updatedRelationships: [String: [Int64: [Int64]]] = relatedTables.reduce(into: [:]) { result, change in
+                        guard let joinToPagedType: SQL = change.joinToPagedType else { return }
+                        
+                        let relationshipIds: [(pagedRowId: Int64, relatedRowId: Int64)] = PagedData.relatedRowIdsForPagedRowIds(
+                            db,
+                            tableName: change.databaseTableName,
+                            pagedTableName: pagedTableName,
+                            pagedRowIds: validChangeRowIds,
+                            joinToPagedType: joinToPagedType
+                        )
+                        result[change.databaseTableName] = relationshipIds
+                            .grouped(by: { $0.relatedRowId })
+                            .mapValues { value in value.map { $0.pagedRowId } }
+                    }
+                    
+                    /// Return the final updated data
+                    let associatedData: AssociatedDataInfo = getAssociatedDataInfo(db, updatedPageInfo)
+                    return (updatedDataCache, updatedPageInfo, true, updatedRelationships, associatedData)
+                }
+                
+                self?.commitProcessingQueue.async { [weak self] in
+                    /// Now that we have all of the changes, check if there were actually any changes
+                    guard
+                        updatedData.hasChanges ||
+                        updatedData.associatedData.contains(where: { hasChanges, _ in hasChanges })
+                    else {
+                        self?.isProcessingCommit = false
+                        self?.triggerNextCommitProcessing()
+                        return
+                    }
+                    
+                    // If the associated data changed then update the updatedCachedData with the updated associated data
+                    var finalUpdatedDataCache: DataCache<T> = updatedData.cache
+
+                    updatedData.associatedData.forEach { hasChanges, associatedData in
+                        guard updatedData.hasChanges || hasChanges else { return }
+
+                        finalUpdatedDataCache = associatedData.updateAssociatedData(to: finalUpdatedDataCache)
+                    }
+                    
+                    // Update the relationshipCache records for the paged values
+                    self?._relationshipCache.performUpdate { cache in
+                        var updatedCache: [String: [Int64: [Int64]]] = cache
+                        
+                        // Add the updated relationships
+                        updatedData.updatedRelationships.forEach { key, value in
+                            if updatedCache[key] == nil {
+                                updatedCache[key] = [:]
+                            }
+                            updatedCache[key]?.merge(value, uniquingKeysWith: { current, new in
+                                Array(Set(current + new))
+                            })
+                        }
+                        
+                        // Delete any removed relationships
+                        if !relatedDeletions.isEmpty || !deletionChanges.isEmpty {
+                            let deletionPagedIdSet: Set<Int64> = Set(deletionChanges)
+                            
+                            cache.forEach { key, relationships in
+                                var updatedRelationships: [Int64: [Int64]] = relationships
+                                
+                                // Remove any deleted related rows first
+                                relatedDeletions.forEach { change in
+                                    updatedRelationships.removeValue(forKey: change.rowId)
+                                }
+                                
+                                // Remove deleted paged ids
+                                guard !deletionPagedIdSet.isEmpty else { return }
+                                
+                                let allRelatedRowIds: [Int64] = Array(updatedRelationships.keys)
+                                
+                                allRelatedRowIds.forEach { relatedRowId in
+                                    guard let pagedIds: [Int64] = updatedRelationships[relatedRowId] else {
+                                        return
+                                    }
+                                    
+                                    let updatedPagedIds: [Int64] = Array(Set(pagedIds)
+                                        .subtracting(deletionPagedIdSet))
+                                    
+                                    if updatedPagedIds.isEmpty {
+                                        updatedRelationships.removeValue(forKey: relatedRowId)
+                                    }
+                                    else {
+                                        updatedRelationships[relatedRowId] = updatedPagedIds
+                                    }
+                                }
+                                
+                                updatedCache[key] = updatedRelationships
+                            }
+                        }
+                        
+                        return updatedCache
+                    }
+
+                    // Update the cache, pageInfo and the change callback
+                    self?.dataCache = finalUpdatedDataCache
+                    self?.pageInfo = updatedData.pageInfo
+
+                    // Trigger the unsorted change callback (the actual UI update triggering
+                    // should be run on the main thread as it is elsewhere in this file for consistency)
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onChangeUnsorted(finalUpdatedDataCache.values, updatedData.pageInfo)
+                    }
+                    
+                    self?.isProcessingCommit = false
+                    self?.triggerNextCommitProcessing()
+                }
+            }
+            catch {
+                /// If the database is suspended then don't bother logging (as we already know why)
+                if dependencies[singleton: .storage].syncState.state != .suspended {
+                    Log.error(.cat, "Error processing database commit: \(error)")
+                }
+                
+                self?.commitProcessingQueue.async { [weak self] in
+                    self?.isProcessingCommit = false
+                    self?.triggerNextCommitProcessing()
+                }
+            }
+        }
+    }
+    
+    public func databaseDidRollback(_ db: Database) {}
+    
+    // MARK: - Functions
+    
+    fileprivate func load(_ target: PagedData.InternalTarget, onComplete: (() -> ())?) {
+        // Only allow a single page load at a time
+        guard !self.isLoadingMoreData else { return }
+
+        // Prevent more fetching until we have completed adding the page
+        self.isLoadingMoreData = true
+        
+        let currentPageInfo: PagedData.PageInfo = self.pageInfo
+        
+        if case .initialPageAround(_) = target, currentPageInfo.currentCount > 0 {
+            Log.warn(.cat, "Unable to load initialPageAround if there is already data")
+            return
+        }
+        
+        // Store locally to avoid giant capture code
+        let pagedTableName: String = self.pagedTableName
+        let idColumnName: String = self.idColumnName
+        let joinSQL: SQL? = self.joinSQL
+        let filterSQL: SQL = self.filterSQL
+        let groupSQL: SQL? = self.groupSQL
+        let orderSQL: SQL = self.orderSQL
+        let dataQuery: ([Int64]) -> any FetchRequest<T> = self.dataQuery
+        let relatedTables: [PagedData.ObservedChanges] = self.observedTableChangeTypes.values.filter { change in
+            change.databaseTableName != pagedTableName &&
+            change.joinToPagedType != nil
+        }
+        
+        typealias QueryInfo = (limit: Int, offset: Int, updatedCacheOffset: Int)
+        typealias LoadedPage = (data: [T]?, pageInfo: PagedData.PageInfo, failureCallback: (() async -> ())?)
+        
+        Task(priority: .high) { [weak self, dependencies] in
+            do {
+                let loadedPage: LoadedPage = try await dependencies[singleton: .storage].read { db in
+                    let totalCount: Int = PagedData.totalCount(
+                        db,
+                        tableName: pagedTableName,
+                        requiredJoinSQL: joinSQL,
+                        filterSQL: filterSQL
+                    )
+                    
+                    let (queryInfo, callback): (QueryInfo?, (() async -> ())?) = {
+                        switch target {
+                            case .initialPageAround(let targetId):
+                                /// If we want to focus on a specific item then we need to find it's index in the queried data
+                                let maybeIndex: Int? = PagedData.index(
+                                    db,
+                                    for: targetId,
+                                    tableName: pagedTableName,
+                                    idColumn: idColumnName,
+                                    requiredJoinSQL: joinSQL,
+                                    orderSQL: orderSQL,
+                                    filterSQL: filterSQL
+                                )
+                                
+                                /// If we couldn't find the targetId then just load the first page
+                                guard let targetIndex: Int = maybeIndex else {
+                                    return ((currentPageInfo.pageSize, 0, 0), nil)
+                                }
+                                
+                                let updatedOffset: Int = {
+                                    /// If the focused item is within the first or last half of the page then we still want to
+                                    /// retrieve a full page so calculate the offset needed to do so (snapping to the ends)
+                                    let halfPageSize: Int = Int(floor(Double(currentPageInfo.pageSize) / 2))
+                                    
+                                    guard targetIndex > halfPageSize else { return 0 }
+                                    guard targetIndex < (totalCount - halfPageSize) else {
+                                        return max(0, (totalCount - currentPageInfo.pageSize))
+                                    }
+                                    
+                                    return (targetIndex - halfPageSize)
+                                }()
+                                
+                                return ((currentPageInfo.pageSize, updatedOffset, updatedOffset), nil)
+                                
+                            case .pageBefore:
+                                let updatedOffset: Int = max(0, (currentPageInfo.pageOffset - currentPageInfo.pageSize))
+                                
+                                return (
+                                    (
+                                        currentPageInfo.pageSize,
+                                        updatedOffset,
+                                        updatedOffset
+                                    ),
+                                    nil
+                                )
+                                
+                            case .pageAfter:
+                                return (
+                                    (
+                                        currentPageInfo.pageSize,
+                                        (currentPageInfo.pageOffset + currentPageInfo.currentCount),
+                                        currentPageInfo.pageOffset
+                                    ),
+                                    nil
+                                )
+                                
+                            case .numberBefore(let count):
+                                let updatedOffset: Int = max(0, (currentPageInfo.pageOffset - count))
+                                
+                                return (
+                                    (
+                                        count,
+                                        updatedOffset,
+                                        updatedOffset
+                                    ),
+                                    nil
+                                )
+                                
+                            case .numberAfter(let count):
+                                return (
+                                    (
+                                        count,
+                                        (currentPageInfo.pageOffset + currentPageInfo.currentCount),
+                                        currentPageInfo.pageOffset
+                                    ),
+                                    nil
+                                )
+                                
+                            case .untilInclusive(let targetId, let padding):
+                                /// If we want to focus on a specific item then we need to find it's index in the queried data
+                                let maybeIndex: Int? = PagedData.index(
+                                    db,
+                                    for: targetId,
+                                    tableName: pagedTableName,
+                                    idColumn: idColumnName,
+                                    requiredJoinSQL: joinSQL,
+                                    orderSQL: orderSQL,
+                                    filterSQL: filterSQL
+                                )
+                                let cacheCurrentEndIndex: Int = (currentPageInfo.pageOffset + currentPageInfo.currentCount)
+                                
+                                /// If we couldn't find the targetId or it's already in the cache then do nothing
+                                guard
+                                    let targetIndex: Int = maybeIndex.map({ max(0, min(totalCount, $0)) }),
+                                    (
+                                        targetIndex < currentPageInfo.pageOffset ||
+                                        targetIndex >= cacheCurrentEndIndex
+                                    )
+                                else { return (nil, nil) }
+                                
+                                /// If the target is before the cached data then load before
+                                if targetIndex < currentPageInfo.pageOffset {
+                                    let finalIndex: Int = max(0, (targetIndex - abs(padding)))
+                                    
+                                    return (
+                                        (
+                                            (currentPageInfo.pageOffset - finalIndex),
+                                            finalIndex,
+                                            finalIndex
+                                        ),
+                                        nil
+                                    )
+                                }
+                                
+                                /// Otherwise load after (targetIndex is 0-indexed so we need to add 1 for this to have the
+                                /// correct 'limit' value)
+                                let finalIndex: Int = min(totalCount, (targetIndex + 1 + abs(padding)))
+                                
+                                return (
+                                    (
+                                        (finalIndex - cacheCurrentEndIndex),
+                                        cacheCurrentEndIndex,
+                                        currentPageInfo.pageOffset
+                                    ),
+                                    nil
+                                )
+                                
+                            case .jumpTo(let targetId, let paddingForInclusive):
+                                /// If we want to focus on a specific item then we need to find it's index in the queried data
+                                let maybeIndex: Int? = PagedData.index(
+                                    db,
+                                    for: targetId,
+                                    tableName: pagedTableName,
+                                    idColumn: idColumnName,
+                                    requiredJoinSQL: joinSQL,
+                                    orderSQL: orderSQL,
+                                    filterSQL: filterSQL
+                                )
+                                let cacheCurrentEndIndex: Int = (currentPageInfo.pageOffset + currentPageInfo.currentCount)
+                                
+                                /// If we couldn't find the targetId or it's already in the cache then do nothing
+                                guard
+                                    let targetIndex: Int = maybeIndex.map({ max(0, min(totalCount, $0)) }),
+                                    (
+                                        targetIndex < currentPageInfo.pageOffset ||
+                                        targetIndex >= cacheCurrentEndIndex
+                                    )
+                                else { return (nil, nil) }
+                                
+                                /// If the targetIndex is over a page before the current content or more than a page after the
+                                /// current content then we want to reload the entire content (to avoid loading an excessive
+                                /// amount of data), otherwise we should load all messages between the current content and
+                                /// the targetIndex (plus padding)
+                                guard
+                                    (targetIndex < (currentPageInfo.pageOffset - currentPageInfo.pageSize)) ||
+                                        (targetIndex > (cacheCurrentEndIndex + currentPageInfo.pageSize))
+                                else {
+                                    let callback: () async -> () = {
+                                        self?.load(
+                                            .untilInclusive(id: targetId, padding: paddingForInclusive),
+                                            onComplete: onComplete
+                                        )
+                                    }
+                                    return (nil, callback)
+                                }
+                                
+                                /// If the targetId is further than 1 pageSize away then discard the current cached data and
+                                /// trigger a fresh `initialPageAround`
+                                let callback: () async -> () = {
+                                    await MainActor.run {
+                                        self?.dataCache = DataCache()
+                                        self?.associatedRecords.forEach { $0.clearCache() }
+                                        self?.pageInfo = PagedData.PageInfo(pageSize: currentPageInfo.pageSize)
+                                    }
+                                    
+                                    self?.load(.initialPageAround(id: targetId), onComplete: onComplete)
+                                }
+                                
+                                return (nil, callback)
+                                
+                            case .reloadCurrent:
+                                return (
+                                    (
+                                        currentPageInfo.currentCount,
+                                        currentPageInfo.pageOffset,
+                                        currentPageInfo.pageOffset
+                                    ),
+                                    nil
+                                )
+                                
+                            case .newItems:
+                                Log.error(.cat, "Used `.newItems` when in PagedDatabaseObserver which is not supported")
+                                return (
+                                    (
+                                        currentPageInfo.currentCount,
+                                        currentPageInfo.pageOffset,
+                                        currentPageInfo.pageOffset
+                                    ),
+                                    nil
+                                )
+                        }
+                    }()
+                    
+                    /// If there is no queryOffset then we already have the data we need so early-out (may as well update the
+                    /// 'totalCount' since it may be relevant)
+                    guard let queryInfo: QueryInfo = queryInfo else {
+                        return (
+                            nil,
+                            PagedData.PageInfo(
+                                pageSize: currentPageInfo.pageSize,
+                                pageOffset: currentPageInfo.pageOffset,
+                                currentCount: currentPageInfo.currentCount,
+                                totalCount: totalCount
+                            ),
+                            callback
+                        )
+                    }
+                    
+                    /// Fetch the desired data
+                    let pageRowIds: [Int64]
+                    let newData: [T]
+                    let updatedLimitInfo: PagedData.PageInfo
+                    
+                    do {
+                        pageRowIds = try PagedData.rowIds(
+                            db,
+                            tableName: pagedTableName,
+                            requiredJoinSQL: joinSQL,
+                            filterSQL: filterSQL,
+                            groupSQL: groupSQL,
+                            orderSQL: orderSQL,
+                            limit: queryInfo.limit,
+                            offset: queryInfo.offset
+                        )
+                        newData = try dataQuery(pageRowIds).fetchAll(db)
+                        updatedLimitInfo = PagedData.PageInfo(
+                            pageSize: currentPageInfo.pageSize,
+                            pageOffset: queryInfo.updatedCacheOffset,
+                            currentCount: {
+                                switch target {
+                                    case .reloadCurrent: return currentPageInfo.currentCount
+                                    default: return (currentPageInfo.currentCount + newData.count)
+                                }
+                            }(),
+                            totalCount: totalCount
+                        )
+                        let updatedRelationships: [String: [Int64: [Int64]]] = relatedTables.reduce(into: [:]) { result, change in
+                            guard let joinToPagedType: SQL = change.joinToPagedType else { return }
+                            
+                            let relationshipIds: [(pagedRowId: Int64, relatedRowId: Int64)] = PagedData.relatedRowIdsForPagedRowIds(
+                                db,
+                                tableName: change.databaseTableName,
+                                pagedTableName: pagedTableName,
+                                pagedRowIds: pageRowIds,
+                                joinToPagedType: joinToPagedType
+                            )
+                            result[change.databaseTableName] = relationshipIds
+                                .grouped(by: { $0.relatedRowId })
+                                .mapValues { value in value.map { $0.pagedRowId } }
+                        }
+                        
+                        /// Update the relationshipCache records for the paged values
+                        self?._relationshipCache.performUpdate { cache in
+                            var updatedCache: [String: [Int64: [Int64]]] = cache
+                            updatedRelationships.forEach { key, value in
+                                if updatedCache[key] == nil {
+                                    updatedCache[key] = [:]
+                                }
+                                updatedCache[key]?.merge(value, uniquingKeysWith: { current, _ in current })
+                            }
+                            
+                            return updatedCache
+                        }
+                        
+                        /// Update the associatedRecords for the newly retrieved data
+                        let newDataRowIds: [Int64] = newData.map { $0.rowId }
+                        try self?.associatedRecords.forEach { record in
+                            record.updateCache(
+                                db,
+                                rowIds: try PagedData.associatedRowIds(
+                                    db,
+                                    tableName: record.databaseTableName,
+                                    pagedTableName: pagedTableName,
+                                    pagedTypeRowIds: newDataRowIds,
+                                    joinToPagedType: record.joinToPagedType
+                                ),
+                                hasOtherChanges: false
+                            )
+                        }
+                    }
+                    catch {
+                        Log.error(.cat, "Error loading data: \(error)")
+                        throw error
+                    }
+                    
+                    return (newData, updatedLimitInfo, nil)
+                }
+                
+                /// Unwrap the updated data
+                guard let loadedPageData: [T] = loadedPage.data else {
+                    /// It's possible to get updated page info without having updated data, in that case we do want to update the
+                    /// cache but probably don't need to trigger the change callback
+                    await MainActor.run { [weak self] in
+                        self?.pageInfo = loadedPage.pageInfo
+                        self?.isLoadingMoreData = false
+                    }
+                    await loadedPage.failureCallback?()
+                    return
+                }
+                
+                /// Attach any associated data to the loadedPageData
+                var associatedLoadedData: DataCache<T> = DataCache(items: loadedPageData)
+                
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    
+                    self.associatedRecords.forEach { record in
+                        associatedLoadedData = record.updateAssociatedData(to: associatedLoadedData)
+                    }
+                    
+                    /// Update the cache and pageInfo
+                    self.dataCache = self.dataCache.upserting(items: associatedLoadedData.values)
+                    self.pageInfo = loadedPage.pageInfo
+                    
+                    /// Trigger the unsorted change callback (the actual UI update triggering should eventually be run on the main thread
+                    /// via the `PagedData.processAndTriggerUpdates` function)
+                    self.onChangeUnsorted(self.dataCache.values, loadedPage.pageInfo)
+                    self.isLoadingMoreData = false
+                    onComplete?()
+                }
+            }
+            catch {}
+        }
+    }
+    
+    public func suspend() {
+        self.isSuspended = true
+    }
+
+    public func resume() {
+        self.isSuspended = false
+        self.load(.reloadCurrent, onComplete: nil)
+    }
+}
+
+// MARK: - Convenience
+
+private extension PagedData {
+    /// This type is identical to the 'Target' type but has it's 'SQLExpressible' requirement removed
+    enum InternalTarget {
+        case initialPageAround(id: SQLExpression)
+        case pageBefore
+        case pageAfter
+        case numberBefore(Int)
+        case numberAfter(Int)
+        case jumpTo(id: SQLExpression, paddingForInclusive: Int)
+        case reloadCurrent
+        case newItems
+        
+        /// This will be used when `jumpTo`  is called and the `id` is within a single `pageSize` of the currently
+        /// cached data (plus the padding amount)
+        ///
+        /// **Note:** If the id is already within the cache then this will do nothing (even if
+        /// the padding would mean more data should be loaded)
+        case untilInclusive(id: SQLExpression, padding: Int)
+    }
+}
+
+private extension PagedData.Target {
+    var internalTarget: PagedData.InternalTarget {
+        switch self {
+            case .initial: return .pageBefore
+            case .initialPageAround(let id): return .initialPageAround(id: id.sqlExpression)
+            case .pageBefore: return .pageBefore
+            case .pageAfter: return .pageAfter
+            case .numberBefore(let count): return .numberBefore(count)
+            case .numberAfter(let count): return .numberAfter(count)
+            
+            case .jumpTo(let id, let padding):
+                return .jumpTo(id: id.sqlExpression, paddingForInclusive: padding)
+                
+            case .reloadCurrent: return .reloadCurrent
+            case .newItems: return .newItems
+        }
+    }
+}
+
+public extension PagedDatabaseObserver {
+    func load(_ target: PagedData.Target<ObservedTable.ID>, onComplete: (() -> ())? = nil) where ObservedTable.ID: SQLExpressible {
+        self.load(target.internalTarget, onComplete: onComplete)
+    }
+    
+    func load<ID>(_ target: PagedData.Target<ID>, onComplete: (() -> ())? = nil) where ObservedTable.ID == Optional<ID>, ID: SQLExpressible {
+        self.load(target.internalTarget, onComplete: onComplete)
+    }
+}
+
+// MARK: - FetchableRecordWithRowId
+
+public protocol FetchableRecordWithRowId: FetchableRecord {
+    var rowId: Int64 { get }
+}
+
+// MARK: - ErasedAssociatedRecord
+
+public protocol ErasedAssociatedRecord {
+    var databaseTableName: String { get }
+    var pagedTableName: String { get }
+    var observedChanges: [PagedData.ObservedChanges] { get }
+    var joinToPagedType: SQL { get }
+    
+    func settingPagedTableName(pagedTableName: String) -> Self
+    func tryUpdateForDatabaseCommit(
+        _ db: ObservingDatabase,
+        changes: Set<PagedData.TrackedChange>,
+        joinSQL: SQL?,
+        orderSQL: SQL,
+        filterSQL: SQL,
+        pageInfo: PagedData.PageInfo
+    ) -> Bool
+    @discardableResult func updateCache(_ db: ObservingDatabase, rowIds: [Int64], hasOtherChanges: Bool) -> Bool
+    func clearCache()
+    func updateAssociatedData<O>(to unassociatedCache: DataCache<O>) -> DataCache<O>
+}
+
+// MARK: - DataCache
+
+public struct DataCache<T: FetchableRecordWithRowId & Identifiable>: ThreadSafeType {
+    /// This is a map of `[RowId: Value]`
+    public let data: [Int64: T]
+    
+    /// This is a map of `[(Identifiable)id: RowId]` and can be used to find the RowId for
+    /// a cached value given it's `Identifiable` `id` value
+    public let lookup: [AnyHashable: Int64]
+    
+    public var count: Int { data.count }
+    public var values: [T] { Array(data.values) }
+    
+    // MARK: - Initialization
+    
+    public init(
+        data: [Int64: T] = [:],
+        lookup: [AnyHashable: Int64] = [:]
+    ) {
+        self.data = data
+        self.lookup = lookup
+    }
+    
+    fileprivate init(items: [T]) {
+        self = DataCache().upserting(items: items)
+    }
+
+    // MARK: - Functions
+    
+    public func deleting(rowIds: [Int64]) -> DataCache<T> {
+        var updatedData: [Int64: T] = self.data
+        var updatedLookup: [AnyHashable: Int64] = self.lookup
+        
+        rowIds.forEach { rowId in
+            if let cachedItem: T = updatedData.removeValue(forKey: rowId) {
+                updatedLookup.removeValue(forKey: cachedItem.id)
+            }
+        }
+        
+        return DataCache(
+            data: updatedData,
+            lookup: updatedLookup
+        )
+    }
+    
+    public func upserting(_ item: T) -> DataCache<T> {
+        return upserting(items: [item])
+    }
+    
+    public func upserting(items: [T]) -> DataCache<T> {
+        guard !items.isEmpty else { return self }
+        
+        var updatedData: [Int64: T] = self.data
+        var updatedLookup: [AnyHashable: Int64] = self.lookup
+        
+        items.forEach { item in
+            updatedData[item.rowId] = item
+            updatedLookup[item.id] = item.rowId
+        }
+        
+        return DataCache(
+            data: updatedData,
+            lookup: updatedLookup
+        )
+    }
+}
+
+// MARK: - PagedData
+
+public extension PagedData {
+    // MARK: - ObservedChanges
+
+    /// This type contains the information needed to define what changes should be included when observing
+    /// changes to a database
+    ///
+    /// - Parameters:
+    ///   - table: The table whose changes should be observed
+    ///   - events: The database events which should be observed
+    ///   - columns: The specific columns which should trigger changes (**Note:** These only apply to `update` changes)
+    struct ObservedChanges {
+        public let databaseTableName: String
+        public let events: [DatabaseEvent.Kind]
+        public let columns: [String]
+        public let joinToPagedType: SQL?
+        
+        public init<T: TableRecord & ColumnExpressible>(
+            table: T.Type,
+            events: [DatabaseEvent.Kind] = [.insert, .update, .delete],
+            columns: [T.Columns],
+            joinToPagedType: SQL? = nil
+        ) {
+            self.databaseTableName = table.databaseTableName
+            self.events = events
+            self.columns = columns.map { $0.name }
+            self.joinToPagedType = joinToPagedType
+        }
+    }
+
+    // MARK: - TrackedChange
+
+    struct TrackedChange: Hashable {
+        let tableName: String
+        let kind: DatabaseEvent.Kind
+        let rowId: Int64
+        let pagedRowIdsForRelatedDeletion: [Int64]?
+        
+        init(event: DatabaseEvent, pagedRowIdsForRelatedDeletion: [Int64]? = nil) {
+            self.tableName = event.tableName
+            self.kind = event.kind
+            self.rowId = event.rowID
+            self.pagedRowIdsForRelatedDeletion = pagedRowIdsForRelatedDeletion
+        }
+    }
+    
+    fileprivate struct RowIndexInfo: Decodable, FetchableRecord {
+        let rowId: Int64
+        let rowIndex: Int64
+    }
+    
+    // MARK: - Convenience Functions
+    
+    // FIXME: Would be good to clean this up further in the future (should be able to do more processing on BG threads)
+    static func processAndTriggerUpdates<SectionModel: DifferentiableSection>(
+        updatedData: [SectionModel]?,
+        currentDataRetriever: @escaping (() -> [SectionModel]?),
+        onDataChangeRetriever: @escaping (() -> (([SectionModel], StagedChangeset<[SectionModel]>) -> ())?),
+        onUnobservedDataChange: @escaping (([SectionModel]) -> Void)
+    ) {
+        guard let updatedData: [SectionModel] = updatedData else { return }
+        
+        /// If we don't have a callback then store the changes to be sent back through this function if we ever start
+        /// observing again (when we have the callback it needs to do the data updating as it's tied to UI updates
+        /// and can cause crashes if not updated in the correct order)
+        ///
+        /// **Note:** We do this even if the 'changeset' is empty because if this change reverts a previous change we
+        /// need to ensure the `onUnobservedDataChange` gets cleared so it doesn't end up in an invalid state
+        guard let onDataChange: (([SectionModel], StagedChangeset<[SectionModel]>) -> ()) = onDataChangeRetriever() else {
+            onUnobservedDataChange(updatedData)
+            return
+        }
+        
+        // Note: While it would be nice to generate the changeset on a background thread it introduces
+        // a multi-threading issue where a data change can come in while the table is processing multiple
+        // updates resulting in the data being in a partially updated state (which makes the subsequent
+        // table reload crash due to inconsistent state)
+        let performUpdates = {
+            guard let currentData: [SectionModel] = currentDataRetriever() else { return }
+            
+            let changeset: StagedChangeset<[SectionModel]> = StagedChangeset(
+                source: currentData,
+                target: updatedData
+            )
+            
+            // No need to do anything if there were no changes
+            guard !changeset.isEmpty else { return }
+            
+            onDataChange(updatedData, changeset)
+        }
+        
+        // No need to dispatch to the next run loop if we are already on the main thread
+        guard !Thread.isMainThread else {
+            performUpdates()
+            return
+        }
+        
+        // Run any changes on the main thread (as they will generally trigger UI updates)
+        DispatchQueue.main.async {
+            performUpdates()
+        }
+    }
+    
+    static func processAndTriggerUpdates<SectionModel: DifferentiableSection>(
+        updatedData: [SectionModel]?,
+        currentDataRetriever: @escaping (() -> [SectionModel]?),
+        valueSubject: CurrentValueSubject<([SectionModel], StagedChangeset<[SectionModel]>), Never>?
+    ) {
+        guard let updatedData: [SectionModel] = updatedData else { return }
+        
+        // Note: While it would be nice to generate the changeset on a background thread it introduces
+        // a multi-threading issue where a data change can come in while the table is processing multiple
+        // updates resulting in the data being in a partially updated state (which makes the subsequent
+        // table reload crash due to inconsistent state)
+        let performUpdates = {
+            guard let currentData: [SectionModel] = currentDataRetriever() else { return }
+            
+            let changeset: StagedChangeset<[SectionModel]> = StagedChangeset(
+                source: currentData,
+                target: updatedData
+            )
+            
+            // No need to do anything if there were no changes
+            guard !changeset.isEmpty else { return }
+            
+            valueSubject?.send((updatedData, changeset))
+        }
+        
+        // No need to dispatch to the next run loop if we are already on the main thread
+        guard !Thread.isMainThread else {
+            performUpdates()
+            return
+        }
+        
+        // Run any changes on the main thread (as they will generally trigger UI updates)
+        DispatchQueue.main.async {
+            performUpdates()
+        }
+    }
+    
+    // MARK: - Internal Functions
+    
+    fileprivate static func rowIds(
+        _ db: ObservingDatabase,
+        tableName: String,
+        requiredJoinSQL: SQL? = nil,
+        filterSQL: SQL,
+        groupSQL: SQL? = nil,
+        orderSQL: SQL,
+        limit: Int,
+        offset: Int
+    ) throws -> [Int64] {
+        let tableNameLiteral: SQL = SQL(stringLiteral: tableName)
+        let finalJoinSQL: SQL = (requiredJoinSQL ?? "")
+        let finalGroupSQL: SQL = (groupSQL ?? "")
+        let request: SQLRequest<Int64> = """
+            SELECT \(tableNameLiteral).rowId
+            FROM \(tableNameLiteral)
+            \(finalJoinSQL)
+            WHERE \(filterSQL)
+            \(finalGroupSQL)
+            ORDER BY \(orderSQL)
+            LIMIT \(limit) OFFSET \(offset)
+        """
+        
+        return try request.fetchAll(db)
+    }
+    
+    /// Returns the indexes the requested rowIds will have in the paged query
+    ///
+    /// **Note:** If the `associatedRecord` is null then the index for the rowId of the paged data type will be returned
+    fileprivate static func indexes(
+        _ db: ObservingDatabase,
+        rowIds: [Int64],
+        tableName: String,
+        requiredJoinSQL: SQL? = nil,
+        orderSQL: SQL,
+        filterSQL: SQL
+    ) -> [RowIndexInfo] {
+        guard !rowIds.isEmpty else { return [] }
+        
+        let tableNameLiteral: SQL = SQL(stringLiteral: tableName)
+        let finalJoinSQL: SQL = (requiredJoinSQL ?? "")
+        let request: SQLRequest<RowIndexInfo> = """
+            SELECT
+                data.rowId AS rowId,
+                (data.rowIndex - 1) AS rowIndex -- Converting from 1-Indexed to 0-indexed
+            FROM (
+                SELECT
+                    \(tableNameLiteral).rowid AS rowid,
+                    ROW_NUMBER() OVER (ORDER BY \(orderSQL)) AS rowIndex
+                FROM \(tableNameLiteral)
+                \(finalJoinSQL)
+                WHERE \(filterSQL)
+            ) AS data
+            WHERE \(SQL("data.rowid IN \(rowIds)"))
+        """
+        
+        return (try? request.fetchAll(db))
+            .defaulting(to: [])
+    }
+    
+    /// Returns the rowIds for the associated types based on the specified pagedTypeRowIds
+    fileprivate static func associatedRowIds(
+        _ db: ObservingDatabase,
+        tableName: String,
+        pagedTableName: String,
+        pagedTypeRowIds: [Int64],
+        joinToPagedType: SQL
+    ) throws -> [Int64] {
+        guard !pagedTypeRowIds.isEmpty else { return [] }
+        
+        let tableNameLiteral: SQL = SQL(stringLiteral: tableName)
+        let pagedTableNameLiteral: SQL = SQL(stringLiteral: pagedTableName)
+        let request: SQLRequest<Int64> = """
+            SELECT \(tableNameLiteral).rowid AS rowid
+            FROM \(pagedTableNameLiteral)
+            \(joinToPagedType)
+            WHERE \(pagedTableNameLiteral).rowId IN \(pagedTypeRowIds)
+        """
+        
+        return try request.fetchAll(db)
+    }
+    
+    /// Returns the relatedRowIds for the specified pagedRowIds
+    fileprivate static func relatedRowIdsForPagedRowIds(
+        _ db: ObservingDatabase,
+        tableName: String,
+        pagedTableName: String,
+        pagedRowIds: [Int64],
+        joinToPagedType: SQL
+    ) -> [(pagedRowId: Int64, relatedRowId: Int64)] {
+        guard !pagedRowIds.isEmpty else { return [] }
+        
+        struct RowIdPair: Decodable, FetchableRecord {
+            let pagedRowId: Int64
+            let relatedRowId: Int64
+        }
+        
+        let tableNameLiteral: SQL = SQL(stringLiteral: tableName)
+        let pagedTableNameLiteral: SQL = SQL(stringLiteral: pagedTableName)
+        let request: SQLRequest<RowIdPair> = """
+            SELECT
+                \(pagedTableNameLiteral).rowid AS pagedRowId,
+                \(tableNameLiteral).rowid AS relatedRowId
+            FROM \(pagedTableNameLiteral)
+            \(joinToPagedType)
+            WHERE \(pagedTableNameLiteral).rowId IN \(pagedRowIds)
+        """
+        
+        return (try? request.fetchAll(db))
+            .defaulting(to: [])
+            .map { ($0.pagedRowId, $0.relatedRowId) }
+    }
+    
+    /// Returns the pagedRowIds for the specified relatedRowIds
+    fileprivate static func pagedRowIdsForRelatedRowIds(
+        _ db: ObservingDatabase,
+        tableName: String,
+        pagedTableName: String,
+        relatedRowIds: [Int64],
+        joinToPagedType: SQL
+    ) -> [Int64] {
+        guard !relatedRowIds.isEmpty else { return [] }
+        
+        let tableNameLiteral: SQL = SQL(stringLiteral: tableName)
+        let pagedTableNameLiteral: SQL = SQL(stringLiteral: pagedTableName)
+        let request: SQLRequest<Int64> = """
+            SELECT \(pagedTableNameLiteral).rowid AS rowid
+            FROM \(pagedTableNameLiteral)
+            \(joinToPagedType)
+            WHERE \(tableNameLiteral).rowId IN \(relatedRowIds)
+        """
+        
+        return (try? request.fetchAll(db))
+            .defaulting(to: [])
+    }
+}
+
+// MARK: - AssociatedRecord
+
+public class AssociatedRecord<T, PagedType>: ErasedAssociatedRecord where T: FetchableRecordWithRowId & Identifiable, PagedType: FetchableRecordWithRowId & Identifiable {
+    public let databaseTableName: String
+    public private(set) var pagedTableName: String = ""
+    public let observedChanges: [PagedData.ObservedChanges]
+    public let joinToPagedType: SQL
+    
+    @ThreadSafe fileprivate var dataCache: DataCache<T> = DataCache()
+    fileprivate let dataQuery: (SQL?) -> any FetchRequest<T>
+    fileprivate let retrieveRowIdsForReferencedRowIds: (([Int64], DataCache<T>) -> [Int64])?
+    fileprivate let associateData: (DataCache<T>, DataCache<PagedType>) -> DataCache<PagedType>
+    
+    // MARK: - Initialization
+    
+    public init<Table: TableRecord>(
+        trackedAgainst: Table.Type,
+        observedChanges: [PagedData.ObservedChanges],
+        dataQuery: @escaping (SQL?) -> any FetchRequest<T>,
+        joinToPagedType: SQL,
+        retrieveRowIdsForReferencedRowIds: (([Int64], DataCache<T>) -> [Int64])? = nil,
+        associateData: @escaping (DataCache<T>, DataCache<PagedType>) -> DataCache<PagedType>
+    ) {
+        self.databaseTableName = trackedAgainst.databaseTableName
+        self.observedChanges = observedChanges
+        self.dataQuery = dataQuery
+        self.joinToPagedType = joinToPagedType
+        self.retrieveRowIdsForReferencedRowIds = retrieveRowIdsForReferencedRowIds
+        self.associateData = associateData
+    }
+    
+    // MARK: - AssociatedRecord
+    
+    public func settingPagedTableName(pagedTableName: String) -> Self {
+        self.pagedTableName = pagedTableName
+        return self
+    }
+    
+    public func tryUpdateForDatabaseCommit(
+        _ db: ObservingDatabase,
+        changes: Set<PagedData.TrackedChange>,
+        joinSQL: SQL?,
+        orderSQL: SQL,
+        filterSQL: SQL,
+        pageInfo: PagedData.PageInfo
+    ) -> Bool {
+        // Ignore any changes which aren't relevant to this type
+        let tablesToObserve: Set<String> = [databaseTableName]
+            .appending(contentsOf: observedChanges.map(\.databaseTableName))
+            .asSet()
+        let relevantChanges: Set<PagedData.TrackedChange> = changes
+            .filter { tablesToObserve.contains($0.tableName) }
+        
+        guard !relevantChanges.isEmpty else { return false }
+        
+        // First remove any items which have been deleted
+        let oldCount: Int = self.dataCache.count
+        let deletionChanges: [Int64] = relevantChanges
+            .filter { $0.kind == .delete && $0.tableName == databaseTableName }
+            .map { $0.rowId }
+        
+        dataCache = dataCache.deleting(rowIds: deletionChanges)
+        
+        // Get an updated count to avoid locking the dataCache unnecessarily
+        let countAfterDeletions: Int = self.dataCache.count
+        
+        // If there are no inserted/updated rows then trigger the update callback and stop here, we
+        // need to also check if the updated row is one that is referenced by this associated data as
+        // that might mean a different data value needs to be updated
+        let pagedChangesRowIds: [Int64] = relevantChanges
+            .filter { $0.tableName == pagedTableName }
+            .map { $0.rowId }
+        let referencedRowIdsToQuery: [Int64]? = retrieveRowIdsForReferencedRowIds?(
+            pagedChangesRowIds,
+            dataCache
+        )
+        // Note: We need to include the 'paged' row ids in here as well because a newly inserted record
+        // could contain a new reference type and we would need to add that to the associated data cache
+        let rowIdsToQuery: [Int64] = relevantChanges
+            .filter { $0.kind != .delete }
+            .map { $0.rowId }
+            .appending(contentsOf: referencedRowIdsToQuery)
+        
+        guard !rowIdsToQuery.isEmpty else { return (oldCount != countAfterDeletions) }
+        
+        let pagedRowIds: [Int64] = PagedData.pagedRowIdsForRelatedRowIds(
+            db,
+            tableName: databaseTableName,
+            pagedTableName: pagedTableName,
+            relatedRowIds: rowIdsToQuery,
+            joinToPagedType: joinToPagedType
+        )
+        
+        // If the associated data change isn't related to the paged type then no need to continue
+        guard !pagedRowIds.isEmpty else { return (oldCount != countAfterDeletions) }
+        
+        let pagedItemIndexes: [PagedData.RowIndexInfo] = PagedData.indexes(
+            db,
+            rowIds: pagedRowIds,
+            tableName: pagedTableName,
+            requiredJoinSQL: joinSQL,
+            orderSQL: orderSQL,
+            filterSQL: filterSQL
+        )
+        
+        // If we can't get the item indexes for the paged row ids then it's likely related to data
+        // which was filtered out (eg. message attachment related to a different thread)
+        guard !pagedItemIndexes.isEmpty else { return (oldCount != countAfterDeletions) }
+        
+        /// **Note:** The `PagedData.indexes` works by returning the index of a row in a given query, unfortunately when
+        /// dealing with associated data its possible for multiple associated data values to connect to an individual paged result,
+        /// this throws off the indexes so we can't actually tell what `rowIdsToQuery` value is associated to which
+        /// `pagedItemIndexes` value
+        ///
+        /// Instead of following the pattern the `PagedDatabaseObserver` does where we get the proper `validRowIds` we
+        /// basically have to check if there is a single valid index, and if so retrieve and store all data related to the changes for this
+        /// commit - this will mean in some cases we cache data which is actually unrelated to the filtered paged data
+        let hasOneValidIndex: Bool = pagedItemIndexes.contains(where: { info -> Bool in
+            info.rowIndex >= pageInfo.pageOffset && (
+                info.rowIndex < pageInfo.currentCount || (
+                    pageInfo.currentCount < pageInfo.pageSize &&
+                    info.rowIndex <= (pageInfo.pageOffset + pageInfo.pageSize)
+                )
+            )
+        })
+        
+        // Don't bother continuing if we don't have a valid index
+        guard hasOneValidIndex else { return (oldCount != countAfterDeletions) }
+
+        // Attempt to update the cache with the `validRowIds` array
+        return updateCache(
+            db,
+            rowIds: rowIdsToQuery,
+            hasOtherChanges: (oldCount != countAfterDeletions)
+        )
+    }
+    
+    @discardableResult public func updateCache(_ db: ObservingDatabase, rowIds: [Int64], hasOtherChanges: Bool = false) -> Bool {
+        // If there are no rowIds then stop here
+        guard !rowIds.isEmpty else { return hasOtherChanges }
+        
+        // Fetch the inserted/updated rows
+        let alias: TableAlias = TableAlias(name: databaseTableName)
+        let additionalFilters: SQL = SQL(rowIds.contains(alias[Column.rowID]))
+        
+        do {
+            let updatedItems: [T] = try dataQuery(additionalFilters)
+                .fetchAll(db)
+            
+            // If the inserted/updated rows we irrelevant (eg. associated to another thread, a quote or a link
+            // preview) then trigger the update callback (if there were deletions) and stop here
+            guard !updatedItems.isEmpty else { return hasOtherChanges }
+            
+            // Process the upserted data (assume at least one value changed)
+            dataCache = dataCache.upserting(items: updatedItems)
+            
+            return true
+        }
+        catch {
+            Log.error(.cat, "Error loading associated data: \(error)")
+            return hasOtherChanges
+        }
+    }
+    
+    public func clearCache() {
+        dataCache = DataCache()
+    }
+    
+    public func updateAssociatedData<O>(to unassociatedCache: DataCache<O>) -> DataCache<O> {
+        guard let typedCache: DataCache<PagedType> = unassociatedCache as? DataCache<PagedType> else {
+            return unassociatedCache
+        }
+        
+        return (associateData(dataCache, typedCache) as? DataCache<O>)
+            .defaulting(to: unassociatedCache)
+    }
+}

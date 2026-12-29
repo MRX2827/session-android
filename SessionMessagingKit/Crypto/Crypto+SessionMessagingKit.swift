@@ -1,0 +1,148 @@
+// Copyright © 2023 Rangeproof Pty Ltd. All rights reserved.
+//
+// stringlint:disable
+
+import Foundation
+import SessionNetworkingKit
+import SessionUtil
+import SessionUtilitiesKit
+
+// MARK: - Encryption
+
+public extension Crypto.Generator {
+    static func ciphertextWithMultiEncrypt(
+        messages: [Data],
+        toRecipients recipients: [SessionId],
+        ed25519PrivateKey: [UInt8],
+        domain: LibSession.Crypto.Domain
+    ) -> Crypto.Generator<Data> {
+        return Crypto.Generator(
+            id: "ciphertextWithMultiEncrypt",
+            args: [messages, recipients, ed25519PrivateKey, domain]
+        ) {
+            var outLen: Int = 0
+            return try messages.map { Array($0) }.withUnsafeUInt8CArray { cMessages in
+                try recipients.map { Array($0.publicKey) }.withUnsafeUInt8CArray { cRecipients in
+                    var messageSizes: [Int] = messages.map { $0.count }
+                    var secretKey: [UInt8] = ed25519PrivateKey
+                    var cDomain: [CChar] = try domain.cString(using: .utf8) ?? {
+                        throw LibSessionError.invalidCConversion
+                    }()
+                    
+                    let cEncryptedDataPtr: UnsafeMutablePointer<UInt8>? = session_encrypt_for_multiple_simple_ed25519(
+                        &outLen,
+                        cMessages.baseAddress,
+                        &messageSizes,
+                        messages.count,
+                        cRecipients.baseAddress,
+                        recipients.count,
+                        &secretKey,
+                        &cDomain,
+                        nil,
+                        0
+                    )
+
+                    let encryptedData: Data? = cEncryptedDataPtr.map { Data(bytes: $0, count: outLen) }
+                    free(UnsafeMutableRawPointer(mutating: cEncryptedDataPtr))
+
+                    return try encryptedData ?? { throw MessageError.encodingFailed }()
+                }
+            }
+        }
+    }
+    
+    static func ciphertextWithXChaCha20(plaintext: Data, encKey: [UInt8]) -> Crypto.Generator<Data> {
+        return Crypto.Generator(
+            id: "ciphertextWithXChaCha20",
+            args: [plaintext, encKey]
+        ) {
+            var cPlaintext: [UInt8] = Array(plaintext)
+            var cEncKey: [UInt8] = encKey
+            var maybeCiphertext: UnsafeMutablePointer<UInt8>? = nil
+            var ciphertextLen: Int = 0
+
+            guard
+                cEncKey.count == 32,
+                session_encrypt_xchacha20(
+                    &cPlaintext,
+                    cPlaintext.count,
+                    &cEncKey,
+                    &maybeCiphertext,
+                    &ciphertextLen
+                ),
+                ciphertextLen > 0,
+                let ciphertext: Data = maybeCiphertext.map({ Data(bytes: $0, count: ciphertextLen) })
+            else { throw MessageError.encodingFailed }
+
+            free(UnsafeMutableRawPointer(mutating: maybeCiphertext))
+
+            return ciphertext
+        }
+    }
+}
+
+// MARK: - Decryption
+
+public extension Crypto.Generator {
+    static func plaintextWithMultiEncrypt(
+        ciphertext: Data,
+        senderSessionId: SessionId,
+        ed25519PrivateKey: [UInt8],
+        domain: LibSession.Crypto.Domain
+    ) -> Crypto.Generator<Data> {
+        return Crypto.Generator(
+            id: "plaintextWithMultiEncrypt",
+            args: [ciphertext, senderSessionId, ed25519PrivateKey, domain]
+        ) {
+            guard ed25519PrivateKey.count == 64 else { throw CryptoError.missingUserSecretKey }
+            
+            var outLen: Int = 0
+            var cEncryptedData: [UInt8] = Array(ciphertext)
+            var cEd25519PrivateKey: [UInt8] = ed25519PrivateKey
+            var cSenderPubkey: [UInt8] = senderSessionId.publicKey
+            var cDomain: [CChar] = try domain.cString(using: .utf8) ?? { throw LibSessionError.invalidCConversion }()
+            let cDecryptedDataPtr: UnsafeMutablePointer<UInt8>? = session_decrypt_for_multiple_simple_ed25519(
+                &outLen,
+                &cEncryptedData,
+                cEncryptedData.count,
+                &cEd25519PrivateKey,
+                &cSenderPubkey,
+                &cDomain
+            )
+
+            let decryptedData: Data? = cDecryptedDataPtr.map { Data(bytes: $0, count: outLen) }
+            free(UnsafeMutableRawPointer(mutating: cDecryptedDataPtr))
+
+            return try decryptedData ?? { throw CryptoError.decryptionFailed }()
+        }
+    }
+    
+    static func plaintextWithXChaCha20(ciphertext: Data, encKey: [UInt8]) -> Crypto.Generator<Data> {
+        return Crypto.Generator(
+            id: "plaintextWithXChaCha20",
+            args: [ciphertext, encKey]
+        ) {
+            var cCiphertext: [UInt8] = Array(ciphertext)
+            var cEncKey: [UInt8] = encKey
+            var maybePlaintext: UnsafeMutablePointer<UInt8>? = nil
+            var plaintextLen: Int = 0
+
+            guard
+                cEncKey.count == 32,
+                session_decrypt_xchacha20(
+                    &cCiphertext,
+                    cCiphertext.count,
+                    &cEncKey,
+                    &maybePlaintext,
+                    &plaintextLen
+                ),
+                plaintextLen > 0,
+                let plaintext: Data = maybePlaintext.map({ Data(bytes: $0, count: plaintextLen) })
+            else { throw CryptoError.decryptionFailed }
+
+            free(UnsafeMutableRawPointer(mutating: maybePlaintext))
+
+            return plaintext
+        }
+    }
+}

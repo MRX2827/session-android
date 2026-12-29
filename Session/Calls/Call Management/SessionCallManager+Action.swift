@@ -1,0 +1,61 @@
+// Copyright © 2022 Rangeproof Pty Ltd. All rights reserved.
+
+import UIKit
+import GRDB
+import SessionMessagingKit
+import SessionUtilitiesKit
+
+extension SessionCallManager {
+    @discardableResult
+    public func startCallAction() -> Bool {
+        guard let call: CurrentCallProtocol = self.currentCall else { return false }
+        
+        Task(priority: .userInitiated) { [dependencies] in
+            try? await dependencies[singleton: .storage].write { db in
+                call.startSessionCall(db)
+            }
+        }
+        
+        return true
+    }
+    
+    @MainActor public func answerCallAction() {
+        guard let call: SessionCall = (self.currentCall as? SessionCall) else { return }
+        
+        if dependencies[singleton: .appContext].frontMostViewController is CallVC {
+            call.answerSessionCall()
+        }
+        else {
+            guard let presentingVC = dependencies[singleton: .appContext].frontMostViewController else { return } // FIXME: Handle more gracefully
+            let callVC = CallVC(for: call, using: dependencies)
+            presentingVC.present(callVC, animated: true) {
+                call.answerSessionCall()
+            }
+        }
+    }
+    
+    @discardableResult
+    public func endCallAction() -> Bool {
+        guard let call: SessionCall = (self.currentCall as? SessionCall) else { return false }
+        
+        call.endSessionCall()
+        
+        if call.didTimeout {
+            reportCurrentCallEnded(reason: .unanswered)
+        }
+        else {
+            reportCurrentCallEnded(reason: .declinedElsewhere)
+        }
+        
+        return true
+    }
+    
+    @discardableResult
+    public func setMutedCallAction(isMuted: Bool) -> Bool {
+        guard let call: SessionCall = (self.currentCall as? SessionCall) else { return false }
+        
+        call.isMuted = isMuted
+        
+        return true
+    }
+}
