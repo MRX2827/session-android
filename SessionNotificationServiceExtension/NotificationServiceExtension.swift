@@ -469,7 +469,7 @@ public final class NotificationServiceExtension: UNNotificationServiceExtension 
             
             /// `ReadReceipt` and `UnsendRequest` messages only include basic information which can be used to lookup a
             /// message so need database access in order to do anything (including removing existing notifications) so just ignore them
-            case is ReadReceipt, is UnsendRequest: break
+            case is ReadReceipt, is UnsendRequest, is MessageEdit: break
             
             /// The invite control message for `group` conversations can result in a member who was kicked from a group
             /// being re-added so we should handle that case (as it could result in the user starting to get valid notifications again)

@@ -1,0 +1,91 @@
+name: Xsession iOS
+
+on:
+  push:
+    branches: [xsession]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the build as a GitHub release
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: xsession-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show tool versions
+        run: xcodebuild -version && xcodebuild -showsdks
+
+      - name: Point the update check at this repository
+        run: /usr/libexec/PlistBuddy -c "Set :XsessionRepository $GITHUB_REPOSITORY" Session/Meta/Session-Info.plist
+
+      - name: Build
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild archive \
+            -project Session.xcodeproj \
+            -scheme Session \
+            -configuration App_Store_Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/derivedData \
+            -archivePath build/Xsession.xcarchive \
+            -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            > build/build.log 2>&1 || { grep -E '(error|fatal error):' build/build.log | sort -u | head -150; tail -40 build/build.log; exit 1; }
+
+      - name: Package
+        run: Scripts/package_xsession_ipa.sh build/Xsession.xcarchive build/Xsession.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Xsession-ipa
+          path: build/Xsession.ipa
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log
+          path: build/build.log
+
+      - name: Publish release
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APP=build/Xsession.xcarchive/Products/Applications/Session.app/Info.plist
+          BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP")
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP")
+          gh release create "xsession-ios-build-$BUILD" build/Xsession.ipa \
+            --target "$GITHUB_SHA" --title "Xsession iOS $VERSION ($BUILD)" --notes-file XSESSION_CHANGES.md
+
+  tests:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test message edits
+        run: |
+          set -o pipefail
+          mkdir -p build
+          DEVICE=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          xcodebuild test \
+            -project Session.xcodeproj -scheme Session \
+            -destination "platform=iOS Simulator,id=$DEVICE" \
+            -only-testing:SessionMessagingKitTests/MessageEditSpec \
+            -skipPackagePluginValidation -skipMacroValidation \
+            > build/test.log 2>&1 || { grep -E '(error|fatal error):|failed' build/test.log | sort -u | head -80; tail -40 build/test.log; exit 1; }

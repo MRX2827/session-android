@@ -1391,6 +1391,16 @@ extension ConversationVC:
                 }
                 
             case .mediaMessage:
+                if let circleView: VideoCircleView = (cell as? VisibleMessageCell)?.videoCircleView {
+                    guard !handleLinkTapIfNeeded(cell: cell, targetView: circleView) else { return }
+                    
+                    if circleView.isOnCircle(cell.convert(cellLocation, to: circleView)) {
+                        viewModel.stopAudio()
+                        circleView.togglePlayback()
+                    }
+                    return
+                }
+                
                 guard
                     let albumView: MediaAlbumView = (cell as? VisibleMessageCell)?.albumView,
                     !handleLinkTapIfNeeded(cell: cell, targetView: albumView)
@@ -2915,6 +2925,10 @@ extension ConversationVC:
     // MARK: - VoiceMessageRecordingViewDelegate
 
     func startVoiceMessageRecording() {
+        guard snInputView.recordingMode == .voice else { return startVideoCircleRecording() }
+        
+        VideoCircleView.stopActive()
+        
         // Request permission if needed
         Permissions.requestMicrophonePermissionIfNeeded(
             using: viewModel.dependencies,
@@ -3001,6 +3015,8 @@ extension ConversationVC:
     }
 
     func endVoiceMessageRecording() {
+        guard circleRecordingSession == nil else { return finishVideoCircleRecording(send: true) }
+        
         UIApplication.shared.isIdleTimerDisabled = true
         
         // Hide the UI
@@ -3050,6 +3066,8 @@ extension ConversationVC:
     }
 
     func cancelVoiceMessageRecording() {
+        guard circleRecordingSession == nil else { return finishVideoCircleRecording(send: false) }
+        
         snInputView.hideVoiceMessageUI()
         audioTimer?.invalidate()
         stopVoiceMessageRecording()

@@ -439,6 +439,7 @@ extension MessageSender {
         {
             if let message = message as? VisibleMessage { message.syncTarget = publicKey }
             if let message = message as? ExpirationTimerUpdate { message.syncTarget = publicKey }
+            if let message = message as? MessageEdit { message.syncTarget = publicKey }
             
             dependencies[singleton: .jobRunner].add(
                 db,

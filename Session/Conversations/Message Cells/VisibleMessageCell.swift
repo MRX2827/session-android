@@ -14,6 +14,10 @@ final class VisibleMessageCell: MessageCell {
     private var previousX: CGFloat = 0
     
     var albumView: MediaAlbumView?
+    var videoCircleView: VideoCircleView?
+    
+    /// The last edit shown for each message, used to only animate edits which happen while the message is visible
+    private static var lastShownEdits: [Int64: Int64] = [:]
     var quoteView: QuoteView?
     var linkPreviewView: LinkPreviewView?
     var documentView: DocumentView?
@@ -177,7 +181,7 @@ final class VisibleMessageCell: MessageCell {
     
     lazy var underBubbleStackView: UIStackView = {
         let result = UIStackView(
-            arrangedSubviews: [reactionContainerView, messageStatusStackView]
+            arrangedSubviews: [reactionContainerView, editedLabel, messageStatusStackView]
         )
         result.setContentHuggingPriority(.required, for: .vertical)
         result.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -191,6 +195,17 @@ final class VisibleMessageCell: MessageCell {
     }()
 
     private lazy var reactionContainerView = ReactionContainerView()
+    
+    private lazy var editedLabel: UILabel = {
+        let result: UILabel = UILabel()
+        result.font = .systemFont(ofSize: Values.verySmallFontSize)
+        result.themeTextColor = .messageBubble_deliveryStatus
+        result.text = "xsessionMessageEdited".localized()
+        result.accessibilityIdentifier = "Message edited"
+        result.isHidden = true
+        
+        return result
+    }()
     
     internal lazy var messageStatusStackView: UIStackView = {
         let result: UIStackView = UIStackView(
@@ -418,6 +433,9 @@ final class VisibleMessageCell: MessageCell {
             showExpandedReactions: showExpandedReactions
         )
         
+        // Edited label
+        updateEditedState(for: cellViewModel)
+        
         // Message status image view
         let (image, statusText, tintColor) = cellViewModel.state.statusIconInfo(
             variant: cellViewModel.variant,
@@ -485,6 +503,31 @@ final class VisibleMessageCell: MessageCell {
         }
     }
 
+    private func updateEditedState(for cellViewModel: MessageViewModel) {
+        let editedAtMs: Int64 = (cellViewModel.xsessionEditedAtMs ?? 0)
+        let previousEditedAtMs: Int64? = VisibleMessageCell.lastShownEdits[cellViewModel.id]
+        
+        if VisibleMessageCell.lastShownEdits.count > 2000 { VisibleMessageCell.lastShownEdits = [:] }
+        VisibleMessageCell.lastShownEdits[cellViewModel.id] = editedAtMs
+        
+        editedLabel.isHidden = (editedAtMs == 0 || cellViewModel.variant.isDeletedMessage)
+        
+        /// Ease the new text in if the message was edited since it was last shown
+        guard
+            let bodyLabel: UIView = bodyLabel,
+            let previousEditedAtMs: Int64 = previousEditedAtMs,
+            editedAtMs > previousEditedAtMs,
+            !UIAccessibility.isReduceMotionEnabled
+        else { return }
+        
+        bodyLabel.alpha = 0.35
+        bodyLabel.transform = CGAffineTransform(translationX: 0, y: 4)
+        UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+            bodyLabel.alpha = 1
+            bodyLabel.transform = .identity
+        })
+    }
+
     private func populateContentView(
         for cellViewModel: MessageViewModel,
         playbackInfo: ConversationViewModel.PlaybackInfo?,
@@ -503,6 +546,9 @@ final class VisibleMessageCell: MessageCell {
         for subview in bubbleView.subviews {
             subview.removeFromSuperview()
         }
+        /// Keep the existing circle if it's still for the same attachment so that updates don't interrupt playback
+        let previousCircleView: VideoCircleView? = videoCircleView
+        videoCircleView = nil
         albumView = nil
         quoteView = nil
         linkPreviewView = nil
@@ -805,6 +851,21 @@ final class VisibleMessageCell: MessageCell {
             case .typingIndicator, .dateHeader, .unreadMarker, .textOnlyMessage, .infoMessage, .call: break
 
             case .mediaMessage:
+                // Video circle
+                if let circleAttachment: Attachment = VideoCircle.displayableAttachment(for: cellViewModel) {
+                    let circleView: VideoCircleView = {
+                        guard
+                            let previousCircleView: VideoCircleView = previousCircleView,
+                            previousCircleView.attachment.id == circleAttachment.id
+                        else { return VideoCircleView(attachment: circleAttachment, using: dependencies) }
+                        
+                        return previousCircleView
+                    }()
+                    self.videoCircleView = circleView
+                    snContentView.addArrangedSubview(circleView)
+                    return
+                }
+                
                 // Album view
                 let maxMessageWidth: CGFloat = VisibleMessageCell.getMaxWidth(
                     for: cellViewModel,
@@ -947,6 +1008,8 @@ final class VisibleMessageCell: MessageCell {
         for subview in bubbleView.subviews {
             subview.removeFromSuperview()
         }
+        videoCircleView?.stopAndReset(animated: false)
+        videoCircleView = nil
         albumView = nil
         quoteView = nil
         linkPreviewView = nil

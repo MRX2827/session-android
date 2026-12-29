@@ -272,6 +272,7 @@ public extension Message {
         case dataExtractionNotification
         case expirationTimerUpdate
         case unsendRequest
+        case messageEdit
         case messageRequestResponse
         case visibleMessage
         case callMessage
@@ -293,6 +294,7 @@ public extension Message {
                 case is DataExtractionNotification: self = .dataExtractionNotification
                 case is ExpirationTimerUpdate: self = .expirationTimerUpdate
                 case is UnsendRequest: self = .unsendRequest
+                case is MessageEdit: self = .messageEdit
                 case is MessageRequestResponse: self = .messageRequestResponse
                 case is VisibleMessage: self = .visibleMessage
                 case is CallMessage: self = .callMessage
@@ -317,6 +319,7 @@ public extension Message {
                 case .dataExtractionNotification: return DataExtractionNotification.self
                 case .expirationTimerUpdate: return ExpirationTimerUpdate.self
                 case .unsendRequest: return UnsendRequest.self
+                case .messageEdit: return MessageEdit.self
                 case .messageRequestResponse: return MessageRequestResponse.self
                 case .visibleMessage: return VisibleMessage.self
                 case .callMessage: return CallMessage.self
@@ -350,6 +353,7 @@ public extension Message {
                 .dataExtractionNotification,
                 .expirationTimerUpdate,
                 .unsendRequest,
+                .messageEdit,
                 .messageRequestResponse,
                 .visibleMessage,
                 .callMessage,
@@ -374,6 +378,7 @@ public extension Message {
                     
                 case .expirationTimerUpdate: return try container.decode(ExpirationTimerUpdate.self, forKey: key)
                 case .unsendRequest: return try container.decode(UnsendRequest.self, forKey: key)
+                case .messageEdit: return try container.decode(MessageEdit.self, forKey: key)
                 case .messageRequestResponse: return try container.decode(MessageRequestResponse.self, forKey: key)
                 case .visibleMessage: return try container.decode(VisibleMessage.self, forKey: key)
                 case .callMessage: return try container.decode(CallMessage.self, forKey: key)
@@ -426,6 +431,7 @@ public extension Message {
             case is VisibleMessage: return true
             case is ExpirationTimerUpdate: return true
             case is UnsendRequest: return true
+            case is MessageEdit: return true
             
             case let callMessage as CallMessage:
                 switch callMessage.kind {
@@ -456,6 +462,7 @@ public extension Message {
                 switch message {
                     case let message as VisibleMessage: maybeSyncTarget = message.syncTarget
                     case let message as ExpirationTimerUpdate: maybeSyncTarget = message.syncTarget
+                    case let message as MessageEdit: maybeSyncTarget = message.syncTarget
                     default: maybeSyncTarget = nil
                 }
                 
@@ -653,7 +660,7 @@ public extension Interaction.Variant {
     /// This function can be used to create an `Interaction.Variant` from a `Message` instance
     init?(message: Message, currentUserSessionIds: Set<String>) {
         switch message {
-            case is ReadReceipt, is TypingIndicator, is UnsendRequest, is GroupUpdatePromoteMessage,
+            case is ReadReceipt, is TypingIndicator, is UnsendRequest, is MessageEdit, is GroupUpdatePromoteMessage,
                 is GroupUpdateMemberLeftMessage, is GroupUpdateInviteResponseMessage,
                 is GroupUpdateDeleteMemberContentMessage, is LibSessionMessage:
                 return nil

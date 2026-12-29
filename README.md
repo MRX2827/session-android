@@ -1,3 +1,23 @@
+# Xsession iOS
+
+Xsession — независимый форк Session для iPhone и iPad (iOS 15.6 и новее). Добавлены видеокружки, изменение отправленных сообщений и проверка обновлений через GitHub Releases. Кружки и правки совместимы с [Xsession для Android](https://github.com/MRX2827/session-android) (x5 и новее).
+
+## Сборка
+
+Каждый push в ветку `xsession` собирает неподписанный `Xsession.ipa` в GitHub Actions (артефакт `Xsession-ipa`). Чтобы выпустить обновление:
+
+1. Увеличьте `CURRENT_PROJECT_VERSION` в `Session.xcodeproj/project.pbxproj` (сейчас 7311).
+2. Опишите изменения в `XSESSION_CHANGES.md`.
+3. Запустите workflow «Xsession iOS» вручную с включённым `publish`.
+
+## Установка
+
+Файл нужно подписать своим Apple ID, например через Sideloader, AltStore или SideStore. С бесплатным Apple ID подпись действует 7 дней: после этого поставьте файл поверх установленного приложения, не удаляя его.
+
+Push-уведомления Session работают только с официальной подписью, поэтому новые сообщения приходят, когда приложение открыто, и при фоновых проверках iOS. На экране регистрации выбирайте медленный режим.
+
+---
+
 # Session iOS
 
 [Download Session on the App Store](https://getsession.org/iphone)

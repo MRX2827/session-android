@@ -49,6 +49,7 @@ final class ConversationVC: BaseVC, LibSessionRespondingViewController, UISearch
     var audioPlayer: OWSAudioPlayer?
     var audioRecorder: AVAudioRecorder?
     var audioTimer: Timer?
+    var circleRecordingSession: CircleRecordingSession?
     
     // Context menu
     var contextMenuWindow: ContextMenuWindow?
@@ -718,6 +719,8 @@ final class ConversationVC: BaseVC, LibSessionRespondingViewController, UISearch
         super.viewWillDisappear(animated)
         
         shouldUpdateInsets = false
+        finishVideoCircleRecording(send: false)
+        VideoCircleView.stopActive()
         
         // Don't set the draft or resign the first responder if we are replacing the thread (want the keyboard
         // to appear to remain focussed)

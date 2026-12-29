@@ -280,6 +280,16 @@ extension MessageReceiver {
         
         guard let interactionId: Int64 = interaction.id else { throw StorageError.failedToSave }
         
+        /// The swarm doesn't guarantee ordering, so an edit may have arrived before the message it belongs to
+        try MessageEditStore.applyPending(
+            db,
+            threadId: thread.id,
+            threadVariant: thread.variant,
+            authorId: decodedMessage.sender.hexString,
+            originalTimestampMs: Int64(decodedMessage.sentTimestampMs),
+            using: dependencies
+        )
+        
         // Update and recipient and read states as needed
         try updateRecipientAndReadStatesForOutgoingInteraction(
             db,
@@ -739,7 +749,7 @@ extension MessageReceiver {
         }
     }
     
-    private static func processMessageBody(
+    internal static func processMessageBody(
         _ text: String?,
         decodedMessage: DecodedMessage,
         dependencies: Dependencies

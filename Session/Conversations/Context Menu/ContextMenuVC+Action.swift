@@ -88,6 +88,15 @@ extension ContextMenuVC {
             ) { completion in delegate?.reply(cellViewModel, completion: completion) }
         }
 
+        static func edit(_ cellViewModel: MessageViewModel, _ delegate: ContextMenuActionDelegate?) -> Action {
+            return Action(
+                icon: Lucide.image(icon: .pencil, size: 24),
+                title: "edit".localized(),
+                shouldDismissInfoScreen: true,
+                accessibilityLabel: "Edit message"
+            ) { completion in delegate?.edit(cellViewModel, completion: completion) }
+        }
+
         static func copy(_ cellViewModel: MessageViewModel, _ delegate: ContextMenuActionDelegate?, forMessageInfoScreen: Bool) -> Action {
             return Action(
                 icon: Lucide.image(icon: .copy, size: 24),
@@ -267,6 +276,22 @@ extension ContextMenuVC {
                 default: return false
             }
         }()
+        let canEdit: Bool = (
+            !forMessageInfoScreen &&
+            cellViewModel.variant == .standardOutgoing &&
+            cellViewModel.linkPreview?.variant != .openGroupInvitation &&
+            !threadInfo.isBlocked &&
+            MessageEditStore.supports(
+                threadId: cellViewModel.threadId,
+                threadVariant: cellViewModel.threadVariant
+            ) &&
+            MessageEditStore.canEdit(
+                variant: cellViewModel.variant,
+                state: cellViewModel.state,
+                body: cellViewModel.rawBody,
+                expiresInSeconds: cellViewModel.expiresInSeconds
+            )
+        )
         let canCopyAccountId: Bool = (
             cellViewModel.variant == .standardIncoming &&
             cellViewModel.threadVariant != .community &&
@@ -293,6 +318,7 @@ extension ContextMenuVC {
             (canRetry ? Action.retry(cellViewModel, delegate) : nil),
             (canSave ? Action.save(cellViewModel, delegate) : nil),
             (viewModelCanReply(cellViewModel, using: dependencies) ? Action.reply(cellViewModel, delegate) : nil),
+            (canEdit ? Action.edit(cellViewModel, delegate) : nil),
             (canCopy ? Action.copy(cellViewModel, delegate, forMessageInfoScreen: forMessageInfoScreen) : nil),
             (forMessageInfoScreen ? nil : Action.info(cellViewModel, delegate)),
             (canCopyAccountId ? Action.copyAccountId(cellViewModel, delegate) : nil),
@@ -320,6 +346,7 @@ protocol ContextMenuActionDelegate {
     func info(_ cellViewModel: MessageViewModel)
     @MainActor func retry(_ cellViewModel: MessageViewModel, completion: (@MainActor () -> Void)?)
     @MainActor func reply(_ cellViewModel: MessageViewModel, completion: (() -> Void)?)
+    @MainActor func edit(_ cellViewModel: MessageViewModel, completion: (() -> Void)?)
     func copy(_ cellViewModel: MessageViewModel, completion: (() -> Void)?)
     func copyAccountId(_ cellViewModel: MessageViewModel, completion: (() -> Void)?)
     func delete(_ cellViewModel: MessageViewModel, completion: (() -> Void)?)

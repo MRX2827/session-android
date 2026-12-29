@@ -1435,6 +1435,19 @@
 		FDFE75B12ABD2D2400655640 /* _030_MakeBrokenProfileTimestampsNullable.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDFE75B02ABD2D2400655640 /* _030_MakeBrokenProfileTimestampsNullable.swift */; };
 		FDFF9FDF2A787F57005E0628 /* JSONEncoder+Utilities.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDFF9FDE2A787F57005E0628 /* JSONEncoder+Utilities.swift */; };
 		FDFFD9172EEBC05C0084F85B /* DeviceKit in Frameworks */ = {isa = PBXBuildFile; productRef = FDFFD9162EEBC05C0084F85B /* DeviceKit */; };
+		2D2A3FCD7463A195E90C7A13 /* MessageEdit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 649CFAB58FFB1BE5545CC9FF /* MessageEdit.swift */; };
+		C91AC63E9EA6FC8284FEDBFA /* _056_AddXsessionMessageEdits.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C7C142797C5E9FE8F1B3788 /* _056_AddXsessionMessageEdits.swift */; };
+		488EE4A3D0ECB20FDA9542D6 /* MessageEditStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E292F7F6ECAC395873C8B24 /* MessageEditStore.swift */; };
+		07B8C241C8D3543CD58321E9 /* RecordingMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91BB294F334DE203095011E0 /* RecordingMode.swift */; };
+		295B34B26BCF7305A6F3B6DA /* MessageEditSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59075BE9AF1C6D2B4E8C40BC /* MessageEditSpec.swift */; };
+		2EDAB872FE91A2997193B695 /* CircleRecordingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8FCDFCCEF0EF573EE4701BA /* CircleRecordingView.swift */; };
+		1461B5A546E73E89D12F0128 /* CircleVideoRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACDB22001BD7608C058DD250 /* CircleVideoRecorder.swift */; };
+		6979878DFA01F90692D66A79 /* ConversationVC+Xsession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B2379DEF5B4791D00FD79B5 /* ConversationVC+Xsession.swift */; };
+		70572E8C7EDC1E2F59220FEA /* EditMessageSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CCB7550CB4FF4450972FD04 /* EditMessageSheet.swift */; };
+		1455A25F5C66BFE824137EF0 /* VideoCircle.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD901DDAEAEBE109FA4ADC5D /* VideoCircle.swift */; };
+		AFA750D1E6B06E30DAF1C61D /* VideoCircleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B946175B5D4EBB7875B783EE /* VideoCircleView.swift */; };
+		D03184C46B26100D5820E6B3 /* XsessionStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FC99254024BDBC81A3E12BB /* XsessionStyle.swift */; };
+		D29269720833251DD4203FE2 /* XsessionUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6478B1B920F93333D4A925B /* XsessionUpdates.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -3075,6 +3088,19 @@
 		FDFDE129282D056B0098B17F /* MediaZoomAnimationController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaZoomAnimationController.swift; sourceTree = "<group>"; };
 		FDFE75B02ABD2D2400655640 /* _030_MakeBrokenProfileTimestampsNullable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = _030_MakeBrokenProfileTimestampsNullable.swift; sourceTree = "<group>"; };
 		FDFF9FDE2A787F57005E0628 /* JSONEncoder+Utilities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "JSONEncoder+Utilities.swift"; sourceTree = "<group>"; };
+		649CFAB58FFB1BE5545CC9FF /* MessageEdit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageEdit.swift; sourceTree = "<group>"; };
+		5C7C142797C5E9FE8F1B3788 /* _056_AddXsessionMessageEdits.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = _056_AddXsessionMessageEdits.swift; sourceTree = "<group>"; };
+		7E292F7F6ECAC395873C8B24 /* MessageEditStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageEditStore.swift; sourceTree = "<group>"; };
+		91BB294F334DE203095011E0 /* RecordingMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingMode.swift; sourceTree = "<group>"; };
+		59075BE9AF1C6D2B4E8C40BC /* MessageEditSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageEditSpec.swift; sourceTree = "<group>"; };
+		E8FCDFCCEF0EF573EE4701BA /* CircleRecordingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CircleRecordingView.swift; sourceTree = "<group>"; };
+		ACDB22001BD7608C058DD250 /* CircleVideoRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CircleVideoRecorder.swift; sourceTree = "<group>"; };
+		0B2379DEF5B4791D00FD79B5 /* ConversationVC+Xsession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ConversationVC+Xsession.swift"; sourceTree = "<group>"; };
+		9CCB7550CB4FF4450972FD04 /* EditMessageSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditMessageSheet.swift; sourceTree = "<group>"; };
+		BD901DDAEAEBE109FA4ADC5D /* VideoCircle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCircle.swift; sourceTree = "<group>"; };
+		B946175B5D4EBB7875B783EE /* VideoCircleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCircleView.swift; sourceTree = "<group>"; };
+		7FC99254024BDBC81A3E12BB /* XsessionStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XsessionStyle.swift; sourceTree = "<group>"; };
+		B6478B1B920F93333D4A925B /* XsessionUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XsessionUpdates.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -3664,6 +3690,7 @@
 				B8269D2825C7A4B400488AB4 /* InputView.swift */,
 				94CD962A2E1B85920097754D /* InputTextView.swift */,
 				94CD962B2E1B85920097754D /* InputViewButton.swift */,
+				91BB294F334DE203095011E0 /* RecordingMode.swift */,
 				C302093D25DCBF07001F572D /* MentionSelectionView.swift */,
 				C374EEF325DB31D40073A857 /* VoiceMessageRecordingView.swift */,
 			);
@@ -3934,6 +3961,7 @@
 				C300A5BC2554B00D00555489 /* ReadReceipt.swift */,
 				C300A5D22554B05A00555489 /* TypingIndicator.swift */,
 				7B4C75CA26B37E0F0000AC89 /* UnsendRequest.swift */,
+				649CFAB58FFB1BE5545CC9FF /* MessageEdit.swift */,
 			);
 			path = "Control Messages";
 			sourceTree = "<group>";
@@ -4718,6 +4746,7 @@
 				C360969B25AD180B008B62B2 /* Open Groups */,
 				C360969A25AD17E3008B62B2 /* Path */,
 				C360969125AD1765008B62B2 /* Settings */,
+				0C98EB2C1DA24D37547CE7C8 /* Xsession */,
 				B8CCF63B239757C10091D419 /* Shared */,
 				76EB03C118170B33006006FC /* Utilities */,
 			);
@@ -4780,6 +4809,7 @@
 				FDF0B73B27FFD3D6004C14C5 /* LinkPreview.swift */,
 				FD981BC32DC304E100564172 /* MessageDeduplication.swift */,
 				43D58B367903AA34F6AF69D5 /* UnsupportedMessageRecord.swift */,
+				7E292F7F6ECAC395873C8B24 /* MessageEditStore.swift */,
 				FD5C7308285007920029977D /* BlindedIdLookup.swift */,
 				FD09B7E6288670FD00ED0B66 /* Reaction.swift */,
 				FD8ECF7E2934298100C0D1BB /* ConfigDump.swift */,
@@ -4882,6 +4912,7 @@
 				A317FEB1CE6FE9DB7CDB6EEE /* _053_RenameProColumnsForWireFormat.swift */,
 				8F36960EF834258B26C75F08 /* _054_AddUnsupportedMessageTable.swift */,
 				E302D28DA2F7A13FD2A00147 /* _055_AddSnodeReceivedMessageInfoLookupIndex.swift */,
+				5C7C142797C5E9FE8F1B3788 /* _056_AddXsessionMessageEdits.swift */,
 			);
 			path = Migrations;
 			sourceTree = "<group>";
@@ -6130,6 +6161,7 @@
 				FDE754A42C9B964D002A2623 /* MessageReceiverGroupsSpec.swift */,
 				087F7792F2CC5E0913A2AFA6 /* TypingIndicatorsSpec.swift */,
 				94F076A64618A6B2D2856220 /* UnsupportedMessageSpec.swift */,
+				59075BE9AF1C6D2B4E8C40BC /* MessageEditSpec.swift */,
 				9B373BAE2C0EC6BEC4343CA1 /* CallMessageExtensionHandlingSpec.swift */,
 				FDE754A52C9B964D002A2623 /* MessageSenderGroupsSpec.swift */,
 				AA01F0011000000000000001 /* ProStatsReaderSpec.swift */,
@@ -6347,6 +6379,21 @@
 				FDFDE129282D056B0098B17F /* MediaZoomAnimationController.swift */,
 			);
 			path = Transitions;
+			sourceTree = "<group>";
+		};
+		0C98EB2C1DA24D37547CE7C8 /* Xsession */ = {
+			isa = PBXGroup;
+			children = (
+				E8FCDFCCEF0EF573EE4701BA /* CircleRecordingView.swift */,
+				ACDB22001BD7608C058DD250 /* CircleVideoRecorder.swift */,
+				0B2379DEF5B4791D00FD79B5 /* ConversationVC+Xsession.swift */,
+				9CCB7550CB4FF4450972FD04 /* EditMessageSheet.swift */,
+				BD901DDAEAEBE109FA4ADC5D /* VideoCircle.swift */,
+				B946175B5D4EBB7875B783EE /* VideoCircleView.swift */,
+				7FC99254024BDBC81A3E12BB /* XsessionStyle.swift */,
+				B6478B1B920F93333D4A925B /* XsessionUpdates.swift */,
+			);
+			path = Xsession;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -7501,6 +7548,7 @@
 				FD8A5B292DC060E2004C689B /* Double+Utilities.swift in Sources */,
 				FD8A5B0E2DBF2DB1004C689B /* SessionHostingViewController.swift in Sources */,
 				94CD962D2E1B85920097754D /* InputViewButton.swift in Sources */,
+				07B8C241C8D3543CD58321E9 /* RecordingMode.swift in Sources */,
 				94CD962E2E1B85920097754D /* InputTextView.swift in Sources */,
 				7BA1E0E82A8087DB00123D0D /* SwiftUI+Utilities.swift in Sources */,
 				FD37E9C828A1D73F003AE748 /* Theme+Colors.swift in Sources */,
@@ -7969,6 +8017,7 @@
 				FD5C7309285007920029977D /* BlindedIdLookup.swift in Sources */,
 				FDAA36CE2EB4844F0040603E /* SessionProDecodedProForMessage.swift in Sources */,
 				7B4C75CB26B37E0F0000AC89 /* UnsendRequest.swift in Sources */,
+				2D2A3FCD7463A195E90C7A13 /* MessageEdit.swift in Sources */,
 				C300A5F22554B09800555489 /* MessageSender.swift in Sources */,
 				FDB11A4C2DCC527D00BEF49F /* NotificationContent.swift in Sources */,
 				FDE5218E2E03A06B00061B8E /* AttachmentManager.swift in Sources */,
@@ -8119,6 +8168,7 @@
 				C3A71D1F25589AC30043A11F /* WebSocketResources.pb.swift in Sources */,
 				FD981BC42DC304E600564172 /* MessageDeduplication.swift in Sources */,
 				346D74C08D211BBCDE2B23C0 /* UnsupportedMessageRecord.swift in Sources */,
+				488EE4A3D0ECB20FDA9542D6 /* MessageEditStore.swift in Sources */,
 				FDF0B74B28061F7A004C14C5 /* InteractionAttachment.swift in Sources */,
 				FD09796E27FA6D0000936362 /* Contact.swift in Sources */,
 				FD5C72F7284F0E560029977D /* MessageReceiver+ReadReceipts.swift in Sources */,
@@ -8195,6 +8245,7 @@
 				A12DC004DB3080B5A5ECE8A2 /* _053_RenameProColumnsForWireFormat.swift in Sources */,
 				00C255EAE43B5EC0AE47E7E2 /* _054_AddUnsupportedMessageTable.swift in Sources */,
 				BCD1F48E8573AB35DA2A7547 /* _055_AddSnodeReceivedMessageInfoLookupIndex.swift in Sources */,
+				C91AC63E9EA6FC8284FEDBFA /* _056_AddXsessionMessageEdits.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -8279,6 +8330,14 @@
 				FDE754F92C9BB0B0002A2623 /* NotificationActionHandler.swift in Sources */,
 				FDFDE128282D05530098B17F /* MediaPresentationContext.swift in Sources */,
 				FD37EA0328A9FDCC003AE748 /* HelpViewModel.swift in Sources */,
+				D29269720833251DD4203FE2 /* XsessionUpdates.swift in Sources */,
+				D03184C46B26100D5820E6B3 /* XsessionStyle.swift in Sources */,
+				AFA750D1E6B06E30DAF1C61D /* VideoCircleView.swift in Sources */,
+				1455A25F5C66BFE824137EF0 /* VideoCircle.swift in Sources */,
+				70572E8C7EDC1E2F59220FEA /* EditMessageSheet.swift in Sources */,
+				6979878DFA01F90692D66A79 /* ConversationVC+Xsession.swift in Sources */,
+				1461B5A546E73E89D12F0128 /* CircleVideoRecorder.swift in Sources */,
+				2EDAB872FE91A2997193B695 /* CircleRecordingView.swift in Sources */,
 				FDFDE124282D04F20098B17F /* MediaDismissAnimationController.swift in Sources */,
 				7BA6890F27325CE300EFC32F /* SessionCallManager+CXProvider.swift in Sources */,
 				7B46AAAF28766DF4001AF2DC /* AllMediaViewController.swift in Sources */,
@@ -8602,6 +8661,7 @@
 				FDCF01000000000000000044 /* ConfigurationSyncJobSpec.swift in Sources */,
 				FDE754A82C9B964D002A2623 /* MessageReceiverGroupsSpec.swift in Sources */,
 				66F9D00A815E13185A0A29CA /* UnsupportedMessageSpec.swift in Sources */,
+				295B34B26BCF7305A6F3B6DA /* MessageEditSpec.swift in Sources */,
 				B1589B6B2756E7A4D8F9DBDF /* CallMessageExtensionHandlingSpec.swift in Sources */,
 				6E1DFAC8BC295126870694F6 /* TypingIndicatorsSpec.swift in Sources */,
 				FD981BC92DC4641100564172 /* ExtensionHelperSpec.swift in Sources */,
@@ -8965,7 +9025,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MTL_ENABLE_DEBUG_INFO = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.loki-project.loki-messenger.ShareExtension";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.mrx2827.xsession.ShareExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -9032,7 +9092,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MTL_ENABLE_DEBUG_INFO = NO;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.loki-project.loki-messenger.ShareExtension";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.mrx2827.xsession.ShareExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -9081,7 +9141,7 @@
 				);
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.loki-project.loki-messenger.NotificationServiceExtension";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.mrx2827.xsession.NotificationServiceExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -9151,7 +9211,7 @@
 				);
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.loki-project.loki-messenger.NotificationServiceExtension";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.mrx2827.xsession.NotificationServiceExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -9824,7 +9884,7 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COMPILE_LIB_SESSION = "";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 731;
+				CURRENT_PROJECT_VERSION = 7311;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_BITCODE = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -9909,7 +9969,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Distribution";
 				COMPILE_LIB_SESSION = "";
-				CURRENT_PROJECT_VERSION = 731;
+				CURRENT_PROJECT_VERSION = 7311;
 				ENABLE_BITCODE = NO;
 				ENABLE_MODULE_VERIFIER = YES;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -9994,7 +10054,7 @@
 				);
 				LLVM_LTO = NO;
 				OTHER_SWIFT_FLAGS = "$(inherited)";
-				PRODUCT_BUNDLE_IDENTIFIER = "com.loki-project.loki-messenger";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.mrx2827.xsession";
 				PRODUCT_NAME = Session;
 				PROVISIONING_PROFILE = "";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -10038,7 +10098,7 @@
 					"@executable_path/Frameworks",
 				);
 				LLVM_LTO = NO;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.loki-project.loki-messenger";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.mrx2827.xsession";
 				PRODUCT_NAME = Session;
 				PROVISIONING_PROFILE = "";
 				RUN_CLANG_STATIC_ANALYZER = YES;
@@ -10602,7 +10662,7 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COMPILE_LIB_SESSION = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 731;
+				CURRENT_PROJECT_VERSION = 7311;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_BITCODE = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -10694,7 +10754,7 @@
 				);
 				LLVM_LTO = NO;
 				OTHER_SWIFT_FLAGS = "$(inherited)";
-				PRODUCT_BUNDLE_IDENTIFIER = "com.loki-project.loki-messenger";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.mrx2827.xsession";
 				PRODUCT_NAME = Session;
 				PROVISIONING_PROFILE = "";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -10746,7 +10806,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MTL_ENABLE_DEBUG_INFO = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.loki-project.loki-messenger.ShareExtension";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.mrx2827.xsession.ShareExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -10793,7 +10853,7 @@
 				);
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.loki-project.loki-messenger.NotificationServiceExtension";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.mrx2827.xsession.NotificationServiceExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -11182,7 +11242,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Distribution";
 				COMPILE_LIB_SESSION = YES;
-				CURRENT_PROJECT_VERSION = 731;
+				CURRENT_PROJECT_VERSION = 7311;
 				ENABLE_BITCODE = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -11264,7 +11324,7 @@
 					"@executable_path/Frameworks",
 				);
 				LLVM_LTO = NO;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.loki-project.loki-messenger";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.mrx2827.xsession";
 				PRODUCT_NAME = Session;
 				PROVISIONING_PROFILE = "";
 				RUN_CLANG_STATIC_ANALYZER = YES;
@@ -11335,7 +11395,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MTL_ENABLE_DEBUG_INFO = NO;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.loki-project.loki-messenger.ShareExtension";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.mrx2827.xsession.ShareExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -11407,7 +11467,7 @@
 				);
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.loki-project.loki-messenger.NotificationServiceExtension";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.mrx2827.xsession.NotificationServiceExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;

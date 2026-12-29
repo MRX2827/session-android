@@ -69,6 +69,9 @@ public final class InputView: UIView, InputViewButtonDelegate, InputTextViewDele
     private var proPlanObservationTask: Task<Void, Never>?
     private var linkPreviewLoadTask: Task<Void, Never>?
     private var voiceMessageRecordingView: VoiceMessageRecordingView?
+    
+    /// What holding the `voiceMessageButton` records
+    public private(set) var recordingMode: RecordingMode = RecordingMode.saved
     private lazy var mentionsViewHeightConstraint = mentionsView.set(.height, to: 0)
 
     private lazy var linkPreviewContainerView: UIView = {
@@ -139,7 +142,7 @@ public final class InputView: UIView, InputViewButtonDelegate, InputTextViewDele
     public lazy var attachmentsButtonContainer = InputViewButton.container(for: attachmentsButton)
 
     public lazy var voiceMessageButton: InputViewButton = {
-        let result = InputViewButton(icon: #imageLiteral(resourceName: "Microphone"), delegate: self)
+        let result = InputViewButton(icon: recordingMode.icon, delegate: self)
         result.accessibilityLabel = "New voice message"
         result.accessibilityIdentifier = "New voice message"
         result.isAccessibilityElement = true
@@ -698,9 +701,22 @@ public final class InputView: UIView, InputViewButtonDelegate, InputTextViewDele
         else if inputState.inputs.contains(.voiceMessagesDisabled) && inputViewButton == voiceMessageButton {
             delegate?.handleDisabledVoiceMessageButtonTapped()
         }
+        else if inputState.inputs.contains(.voiceMessages) && inputViewButton == voiceMessageButton {
+            toggleRecordingMode()
+        }
         else if inputViewButton == sendButton {
             delegate?.handleSendButtonTapped()
         }
+    }
+
+    @MainActor private func toggleRecordingMode() {
+        guard voiceMessageRecordingView == nil else { return }
+        
+        recordingMode = (recordingMode == .voice ? .circle : .voice)
+        RecordingMode.saved = recordingMode
+        voiceMessageButton.setIcon(recordingMode.icon, animated: true)
+        voiceMessageButton.accessibilityLabel = (recordingMode == .voice ? "New voice message" : "New video circle")
+        UISelectionFeedbackGenerator().selectionChanged()
     }
 
     @MainActor public func handleInputViewButtonLongPressBegan(_ inputViewButton: InputViewButton?) {
@@ -754,6 +770,7 @@ public final class InputView: UIView, InputViewButtonDelegate, InputTextViewDele
         let voiceMessageButtonFrame = targetSuperview.convert(voiceMessageButton.frame, to: self)
         let voiceMessageRecordingView = VoiceMessageRecordingView(
             voiceMessageButtonFrame: voiceMessageButtonFrame,
+            recordingMode: recordingMode,
             delegate: delegate
         )
         voiceMessageRecordingView.alpha = 0

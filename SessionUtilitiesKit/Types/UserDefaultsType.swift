@@ -74,8 +74,18 @@ public extension UserDefaults {
     // stringlint:ignore_contents
     static let applicationGroup: String = {
         guard !cachedApplicationGroup.isEmpty else {
-            let dynamicAppGroupsId: String = (Bundle.main.infoDictionary?["AppGroupsId"] as? String)
-                .defaulting(to: "group.com.loki-project.loki-messenger")
+            /// Tools which re-sign the app (AltStore, SideStore, Sideloader, etc.) have to rename the App Group to one the user's
+            /// own account can register, so use the first group this copy of the app can actually access
+            let configuredGroup: String = (Bundle.main.infoDictionary?["AppGroupsId"] as? String)
+                .defaulting(to: "group.com.mrx2827.xsession")
+            let resignedGroups: [String] = ((Bundle.main.infoDictionary?["ALTAppGroups"] as? [String]) ?? [])
+            let teamSuffixedGroups: [String] = (Bundle.main.bundleIdentifier ?? "")
+                .components(separatedBy: ".")
+                .filter { $0.count == 10 && $0 == $0.uppercased() }
+                .map { "\(configuredGroup).\($0)" }
+            let dynamicAppGroupsId: String = (resignedGroups + [configuredGroup] + teamSuffixedGroups)
+                .first { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) != nil }
+                .defaulting(to: configuredGroup)
             
             _cachedApplicationGroup.set(to: dynamicAppGroupsId)
             return dynamicAppGroupsId

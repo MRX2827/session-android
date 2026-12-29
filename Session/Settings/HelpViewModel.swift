@@ -34,6 +34,7 @@ class HelpViewModel: SessionTableViewModel, NavigatableStateHolder, ObservableTa
     // MARK: - Section
     
     public enum Section: SessionTableSection {
+        case xsessionUpdates
         case report
         case translate
         case feedback
@@ -48,6 +49,19 @@ class HelpViewModel: SessionTableViewModel, NavigatableStateHolder, ObservableTa
     let title: String = "sessionHelp".localized()
     
     lazy var observation: TargetObservation = [
+        SectionModel(
+            model: .xsessionUpdates,
+            elements: [
+                SessionCell.Info(
+                    id: .xsessionUpdates,
+                    title: "xsessionCheckUpdates".localized(),
+                    onTap: { [dependencies] in
+                        dependencies[singleton: .appContext].frontMostViewController?
+                            .present(XsessionUpdateSheet(), animated: true)
+                    }
+                )
+            ]
+        ),
         SectionModel(
             model: .report,
             elements: [

@@ -54,7 +54,8 @@ public enum SNMessagingKit {
         _052_RecoverBrokenCommunityAttachments.self,
         _053_RenameProColumnsForWireFormat.self,
         _054_AddUnsupportedMessageTable.self,
-        _055_AddSnodeReceivedMessageInfoLookupIndex.self
+        _055_AddSnodeReceivedMessageInfoLookupIndex.self,
+        _056_AddXsessionMessageEdits.self
     ]
     
     public static func configureJobRunner(using dependencies: Dependencies) async {

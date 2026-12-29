@@ -54,6 +54,9 @@ public struct Interaction: Sendable, Codable, Identifiable, Equatable, Hashable,
         // Session Pro
         case proMessageFeatures
         case proProfileFeatures
+        
+        // Xsession
+        case xsessionEditedAtMs
     }
     
     public enum Variant: Int, Sendable, Codable, Hashable, DatabaseValueConvertible, CaseIterable {
@@ -229,6 +232,9 @@ public struct Interaction: Sendable, Codable, Identifiable, Equatable, Hashable,
     /// A bitset indicating which Session Pro profile features were used when this message was sent
     public let proProfileFeatures: SessionPro.ProfileFeatures
     
+    /// The timestamp in milliseconds since 1970 of the most recent edit applied to this message (`nil` if it was never edited)
+    public let xsessionEditedAtMs: Int64?
+    
     // MARK: - Initialization
     
     internal init(
@@ -254,7 +260,8 @@ public struct Interaction: Sendable, Codable, Identifiable, Equatable, Hashable,
         recipientReadTimestampMs: Int64?,
         mostRecentFailureText: String?,
         proMessageFeatures: SessionPro.MessageFeatures,
-        proProfileFeatures: SessionPro.ProfileFeatures
+        proProfileFeatures: SessionPro.ProfileFeatures,
+        xsessionEditedAtMs: Int64? = nil
     ) {
         self.id = id
         self.serverHash = serverHash
@@ -279,6 +286,7 @@ public struct Interaction: Sendable, Codable, Identifiable, Equatable, Hashable,
         self.mostRecentFailureText = mostRecentFailureText
         self.proMessageFeatures = proMessageFeatures
         self.proProfileFeatures = proProfileFeatures
+        self.xsessionEditedAtMs = xsessionEditedAtMs
     }
     
     public init(
@@ -340,6 +348,7 @@ public struct Interaction: Sendable, Codable, Identifiable, Equatable, Hashable,
         self.mostRecentFailureText = nil
         self.proMessageFeatures = proMessageFeatures
         self.proProfileFeatures = proProfileFeatures
+        self.xsessionEditedAtMs = nil
     }
     
     // MARK: - Custom Database Interaction
@@ -424,7 +433,8 @@ public extension Interaction {
             recipientReadTimestampMs: try? container.decode(Int64?.self, forKey: .recipientReadTimestampMs),
             mostRecentFailureText: try? container.decode(String?.self, forKey: .mostRecentFailureText),
             proMessageFeatures: try container.decode(SessionPro.MessageFeatures.self, forKey: .proMessageFeatures),
-            proProfileFeatures: try container.decode(SessionPro.ProfileFeatures.self, forKey: .proProfileFeatures)
+            proProfileFeatures: try container.decode(SessionPro.ProfileFeatures.self, forKey: .proProfileFeatures),
+            xsessionEditedAtMs: try? container.decode(Int64?.self, forKey: .xsessionEditedAtMs)
         )
     }
 }
@@ -469,7 +479,8 @@ public extension Interaction {
             recipientReadTimestampMs: (recipientReadTimestampMs ?? self.recipientReadTimestampMs),
             mostRecentFailureText: (mostRecentFailureText ?? self.mostRecentFailureText),
             proMessageFeatures: self.proMessageFeatures,
-            proProfileFeatures: self.proProfileFeatures
+            proProfileFeatures: self.proProfileFeatures,
+            xsessionEditedAtMs: self.xsessionEditedAtMs
         )
     }
     

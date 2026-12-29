@@ -711,6 +711,12 @@ extension SNProtoMessageRequestResponse.SNProtoMessageRequestResponseBuilder {
             proto.proSigForCommunityMessageOnly = valueParam
         }
 
+        /// Xsession: merges already-serialized top-level fields into the content (used for extension fields which aren't part of
+        /// the generated schema)
+        public func mergeXsessionFields(_ serializedFields: Data) throws {
+            try proto.merge(serializedData: serializedFields)
+        }
+
         @objc public func build() throws -> SNProtoContent {
             return try SNProtoContent.parseProto(proto)
         }
@@ -721,6 +727,9 @@ extension SNProtoMessageRequestResponse.SNProtoMessageRequestResponseBuilder {
     }
 
     fileprivate let proto: SessionProtos_Content
+
+    /// Xsession: the raw bytes of any top-level fields which aren't part of the generated schema
+    public var xsessionUnknownFields: Data { return proto.unknownFields.data }
 
     @objc public let dataMessage: SNProtoDataMessage?
 

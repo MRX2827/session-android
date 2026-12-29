@@ -202,6 +202,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         
         dependencies[singleton: .appReadiness].runNowOrWhenAppDidBecomeReady { [weak appDelegate] in
             appDelegate?.handleActivation()
+            XsessionUpdateAnnouncer.shared.checkOnForeground(using: dependencies)
             
             /// Clear all notifications whenever we become active once the app is ready
             ///

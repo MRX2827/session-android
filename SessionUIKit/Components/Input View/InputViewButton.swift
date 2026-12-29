@@ -98,6 +98,42 @@ public final class InputViewButton: UIView {
     
     // MARK: - Animation
     
+    /// Swaps the icon with a small flip: the old one spins and shrinks away, then the new one springs in
+    @MainActor public func setIcon(_ icon: UIImage?, animated: Bool) {
+        let newImage: UIImage? = icon?.withRenderingMode(.alwaysTemplate)
+        
+        guard animated && !UIAccessibility.isReduceMotionEnabled else {
+            iconImageView.image = newImage
+            return
+        }
+        
+        UIView.animate(
+            withDuration: 0.11,
+            delay: 0,
+            options: [.curveEaseIn, .beginFromCurrentState],
+            animations: { [iconImageView] in
+                iconImageView.alpha = 0
+                iconImageView.transform = CGAffineTransform(rotationAngle: -(.pi / 2)).scaledBy(x: 0.01, y: 0.01)
+            },
+            completion: { [iconImageView] _ in
+                iconImageView.image = newImage
+                iconImageView.transform = CGAffineTransform(rotationAngle: (.pi / 2)).scaledBy(x: 0.01, y: 0.01)
+                
+                UIView.animate(
+                    withDuration: 0.32,
+                    delay: 0,
+                    usingSpringWithDamping: 0.55,
+                    initialSpringVelocity: 0.8,
+                    options: [.allowUserInteraction],
+                    animations: {
+                        iconImageView.alpha = 1
+                        iconImageView.transform = .identity
+                    }
+                )
+            }
+        )
+    }
+    
     private func animate(
         to size: CGFloat,
         themeBackgroundColor: ThemeValue,

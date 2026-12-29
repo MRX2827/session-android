@@ -420,7 +420,7 @@ public actor SessionProManager: SessionProManagerType {
     
     nonisolated public func attachProInfoIfNeeded(message: Message) -> Message {
         let featuresForMessage: SessionPro.FeaturesForMessage = messageFeatures(
-            for: ((message as? VisibleMessage)?.text ?? "")
+            for: ((message as? VisibleMessage)?.text ?? (message as? MessageEdit)?.body ?? "")
         )
         let profileFeatures: SessionPro.ProfileFeatures = syncState.state.profileFeatures
         

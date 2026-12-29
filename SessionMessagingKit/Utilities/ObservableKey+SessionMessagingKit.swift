@@ -426,6 +426,7 @@ public struct MessageEvent: Hashable, CustomStringConvertible {
         case recipientReadTimestampMs(Int64)
         case markedAsDeleted
         case expirationTimerStarted(TimeInterval, Double)
+        case edited(Int64)
     }
     
     public var description: String {
@@ -435,6 +436,7 @@ public struct MessageEvent: Hashable, CustomStringConvertible {
             case .recipientReadTimestampMs: return "recipientReadTimestampMs"
             case .markedAsDeleted: return "markedAsDeleted"
             case .expirationTimerStarted: return "expirationTimerStarted"
+            case .edited: return "edited"
             case .none: return "<no change>"
         }
     }

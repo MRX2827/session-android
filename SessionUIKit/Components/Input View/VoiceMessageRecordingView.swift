@@ -4,6 +4,7 @@ import UIKit
 
 public final class VoiceMessageRecordingView: UIView {
     private let voiceMessageButtonFrame: CGRect
+    private let recordingMode: RecordingMode
     private weak var delegate: VoiceMessageRecordingViewDelegate?
     private lazy var slideToCancelStackViewTrailingConstraint = slideToCancelStackView.pin(.trailing, to: .trailing, of: self)
     private lazy var slideToCancelLabelCenterHorizontalConstraint = slideToCancelLabel.center(.horizontal, in: self)
@@ -17,7 +18,7 @@ public final class VoiceMessageRecordingView: UIView {
     
     private lazy var iconImageView: UIImageView = {
         let result: UIImageView = UIImageView()
-        result.image = UIImage(named: "Microphone")?
+        result.image = recordingMode.icon?
             .withRenderingMode(.alwaysTemplate)
         result.themeTintColor = .white
         result.contentMode = .scaleAspectFit
@@ -138,8 +139,13 @@ public final class VoiceMessageRecordingView: UIView {
 
     // MARK: - Lifecycle
     
-    public init(voiceMessageButtonFrame: CGRect, delegate: VoiceMessageRecordingViewDelegate?) {
+    public init(
+        voiceMessageButtonFrame: CGRect,
+        recordingMode: RecordingMode = .voice,
+        delegate: VoiceMessageRecordingViewDelegate?
+    ) {
         self.voiceMessageButtonFrame = voiceMessageButtonFrame
+        self.recordingMode = recordingMode
         self.delegate = delegate
         
         super.init(frame: CGRect.zero)

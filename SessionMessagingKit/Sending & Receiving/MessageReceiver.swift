@@ -184,6 +184,13 @@ public enum MessageReceiver {
                         throw MessageError.unknownMessage(decodedMessage)
                 }
                 
+                /// Only our own devices can say which conversation an edit belongs to, and only via our own swarm
+                if (message as? MessageEdit)?.syncTarget != nil {
+                    guard decodedMessage.sender == userSessionId && threadVariant == .contact else {
+                        throw MessageError.invalidMessage("Invalid edit sync target")
+                    }
+                }
+                
                 serverExpirationTimestamp = expirationTimestamp
                 uniqueIdentifier = serverHash
                 message.serverHash = serverHash
@@ -315,6 +322,17 @@ public enum MessageReceiver {
                     using: dependencies
                 )
                 
+            case let message as MessageEdit:
+                interactionInfo = nil
+                try MessageReceiver.handleMessageEdit(
+                    db,
+                    threadId: threadId,
+                    threadVariant: threadVariant,
+                    message: message,
+                    decodedMessage: decodedMessage,
+                    using: dependencies
+                )
+                
             case let message as CallMessage:
                 interactionInfo = try MessageReceiver.handleCallMessage(
                     db,
@@ -412,6 +430,7 @@ public enum MessageReceiver {
                 case is ReadReceipt: return false
                 case is TypingIndicator: return false
                 case is UnsendRequest: return false
+                case is MessageEdit: return false
                 case is CallMessage: return (threadId != dependencies[cache: .general].sessionId.hexString)
                     
                 /// These are sent to the one-to-one conversation so they shouldn't make that visible

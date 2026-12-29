@@ -93,6 +93,9 @@ public struct MessageViewModel: Sendable, Equatable, Hashable, Identifiable, Dif
     public let proMessageFeatures: SessionPro.MessageFeatures
     public let proProfileFeatures: SessionPro.ProfileFeatures
     
+    /// The timestamp of the most recent edit applied to this message (`nil` if it was never edited)
+    public let xsessionEditedAtMs: Int64?
+    
     public let state: Interaction.State
     public let hasBeenReadByRecipient: Bool
     public let mostRecentFailureText: String?
@@ -194,6 +197,7 @@ public extension MessageViewModel {
         self.linkPreviewAttachment = nil
         self.proMessageFeatures = .none
         self.proProfileFeatures = .none
+        self.xsessionEditedAtMs = nil
         
         self.state = .localOnly
         self.hasBeenReadByRecipient = false
@@ -397,6 +401,7 @@ public extension MessageViewModel {
             .messageProFeatureList(interaction.proMessageFeatures)
         self.proProfileFeatures = dependencies[singleton: .sessionProManager]
             .profileProFeatureList(interaction.proProfileFeatures)
+        self.xsessionEditedAtMs = interaction.xsessionEditedAtMs
         
         self.state = interaction.state
         self.hasBeenReadByRecipient = (interaction.recipientReadTimestampMs != nil)
@@ -565,6 +570,7 @@ public extension MessageViewModel {
             linkPreviewAttachment: linkPreviewAttachment,
             proMessageFeatures: proMessageFeatures,
             proProfileFeatures: proProfileFeatures,
+            xsessionEditedAtMs: xsessionEditedAtMs,
             state: state.or(self.state),
             hasBeenReadByRecipient: hasBeenReadByRecipient,
             mostRecentFailureText: mostRecentFailureText.or(self.mostRecentFailureText),
